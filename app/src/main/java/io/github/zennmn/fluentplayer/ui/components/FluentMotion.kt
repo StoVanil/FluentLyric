@@ -608,6 +608,48 @@ fun computeXProfileHeaderMetrics(
 }
 
 /**
+ * Material 3 / Android native FadeThrough tab transition (clean, crisp, no sideways jump).
+ */
+fun androidNativeTabTransition(): ContentTransform =
+    (
+        fadeIn(animationSpec = tween(durationMillis = 210, delayMillis = 90, easing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f))) +
+            scaleIn(
+                initialScale = 0.94f,
+                animationSpec = tween(durationMillis = 210, delayMillis = 90, easing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)),
+            )
+        ) togetherWith fadeOut(
+        animationSpec = tween(durationMillis = 90, easing = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)),
+    )
+
+/**
+ * Android 14/15 native activity/detail transition: subtle 12% horizontal slide + fade
+ * with `FastOutSlowInEasing` (zero overshoot, matches system navigation rhythm).
+ */
+fun androidNativeDetailTransition(opening: Boolean): ContentTransform {
+    val enterEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+    val exitEasing = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)
+    return if (opening) {
+        (
+            slideInHorizontally(
+                animationSpec = tween(durationMillis = 300, easing = enterEasing),
+                initialOffsetX = { width -> (width * 0.12f).toInt().coerceAtLeast(1) },
+            ) + fadeIn(animationSpec = tween(durationMillis = 240, easing = enterEasing))
+            ) togetherWith fadeOut(
+            animationSpec = tween(durationMillis = 120, easing = exitEasing),
+        )
+    } else {
+        fadeIn(
+            animationSpec = tween(durationMillis = 180, easing = enterEasing),
+        ) togetherWith (
+            slideOutHorizontally(
+                animationSpec = tween(durationMillis = 240, easing = exitEasing),
+                targetOffsetX = { width -> (width * 0.12f).toInt().coerceAtLeast(1) },
+            ) + fadeOut(animationSpec = tween(durationMillis = 200, easing = exitEasing))
+            )
+    }
+}
+
+/**
  * Directional tab/view transition driven by active curve preset.
  * Uses real physics `spring` with 14% horizontal travel on `CURVE_DEMO_SPRING`.
  */

@@ -79,6 +79,7 @@ import io.github.zennmn.fluentplayer.core.PlayerActionButton
 import io.github.zennmn.fluentplayer.core.RepeatMode
 import io.github.zennmn.fluentplayer.formatTime
 import io.github.zennmn.fluentplayer.ui.components.AnimatedPlayPauseIcon
+import io.github.zennmn.fluentplayer.ui.components.CoverArtworkBloom
 import io.github.zennmn.fluentplayer.ui.components.CoverSwipeCarousel
 import io.github.zennmn.fluentplayer.ui.components.FadingMarqueeText
 import io.github.zennmn.fluentplayer.ui.components.FluentBadge
@@ -414,9 +415,6 @@ fun IntegratedPortraitPlayerBody(
                 modifier = Modifier
                     .offset { IntOffset(minimalRect.left.roundToInt(), minimalRect.top.roundToInt()) }
                     .size(bigCoverSize)
-                    .onGloballyPositioned { coords ->
-                        onCoverBoundsChanged?.invoke(coords.boundsInRoot(), 14f)
-                    }
                     .graphicsLayer { alpha = if (hideCoverForMorph) 0f else 1f },
                 contentAlignment = Alignment.Center,
             ) {
@@ -445,57 +443,69 @@ fun IntegratedPortraitPlayerBody(
         } else if (artworkAlpha > 0.01f || hideCoverForMorph) {
             val scaleFactor = 1f - (1f - artScale) * (1f - styleMorphClamped)
             val corner = currentRect.cornerDp.dp
+            val coverW = with(density) { currentRect.width.toDp() }
+            val coverH = with(density) { currentRect.height.toDp() }
+            val morphBloomAlpha = (1f - styleMorphClamped * 1.35f).coerceIn(0f, 1f) * artworkAlpha
             Box(
                 modifier = Modifier
                     .offset { IntOffset(currentRect.left.roundToInt(), currentRect.top.roundToInt()) }
-                    .size(
-                        width = with(density) { currentRect.width.toDp() },
-                        height = with(density) { currentRect.height.toDp() },
-                    )
-                    .onGloballyPositioned { coords ->
-                        onCoverBoundsChanged?.invoke(coords.boundsInRoot(), currentRect.cornerDp)
-                    }
+                    .size(width = coverW, height = coverH)
                     .graphicsLayer {
-                        alpha = artworkAlpha
                         scaleX = scaleFactor
                         scaleY = scaleFactor
-                    }
-                    .shadow(
-                        elevation = (16f * (1f - styleMorphClamped)).dp,
-                        shape = RoundedCornerShape(corner),
-                        ambientColor = seedColor.copy(alpha = 0.45f),
-                        spotColor = seedColor.copy(alpha = 0.45f),
-                    )
-                    .clip(RoundedCornerShape(corner))
-                    .background(Color.White.copy(alpha = 0.12f))
-                    .border(
-                        width = (1f - 0.35f * styleMorphClamped).dp,
-                        color = Color.White.copy(alpha = 0.22f - 0.08f * styleMorphClamped),
-                        shape = RoundedCornerShape(corner),
-                    )
-                    .clickable(enabled = !pureMode || chromeAlpha > 0.1f) {
-                        val target = if (layoutStyle == PlayerLayoutStyle.LYRICS_INTEGRATED) {
-                            PlayerLayoutStyle.MINIMAL_COVER
-                        } else PlayerLayoutStyle.LYRICS_INTEGRATED
-                        onSwitchLayout(target)
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                val bmp = state.artworkBitmap
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "封面",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+                if (morphBloomAlpha > 0.01f) {
+                    CoverArtworkBloom(
+                        bitmap = state.artworkBitmap,
+                        seedColor = seedColor,
+                        coverSize = minOf(coverW, coverH),
+                        bloomAlpha = morphBloomAlpha,
+                        haloPadding = 84.dp * (1f - styleMorphClamped),
                     )
-                } else {
-                    FluentIcon(
-                        imageVector = FluentIcons.MusicNote,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.78f),
-                        modifier = Modifier.size((42f - 22f * styleMorphClamped).dp),
-                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = artworkAlpha }
+                        .shadow(
+                            elevation = (16f * (1f - styleMorphClamped)).dp,
+                            shape = RoundedCornerShape(corner),
+                            ambientColor = seedColor.copy(alpha = 0.45f),
+                            spotColor = seedColor.copy(alpha = 0.45f),
+                        )
+                        .clip(RoundedCornerShape(corner))
+                        .background(Color.White.copy(alpha = 0.12f))
+                        .border(
+                            width = (1f - 0.35f * styleMorphClamped).dp,
+                            color = Color.White.copy(alpha = 0.22f - 0.08f * styleMorphClamped),
+                            shape = RoundedCornerShape(corner),
+                        )
+                        .clickable(enabled = !pureMode || chromeAlpha > 0.1f) {
+                            val target = if (layoutStyle == PlayerLayoutStyle.LYRICS_INTEGRATED) {
+                                PlayerLayoutStyle.MINIMAL_COVER
+                            } else PlayerLayoutStyle.LYRICS_INTEGRATED
+                            onSwitchLayout(target)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bmp = state.artworkBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "封面",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        FluentIcon(
+                            imageVector = FluentIcons.MusicNote,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size((42f - 22f * styleMorphClamped).dp),
+                        )
+                    }
                 }
             }
         }

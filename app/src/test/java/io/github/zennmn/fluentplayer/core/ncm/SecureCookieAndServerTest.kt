@@ -85,4 +85,16 @@ class SecureCookieAndServerTest {
             NcmClient.normalizeAudioUrl("http://other.example.com/a.mp3"),
         )
     }
+
+    @Test
+    fun isNcmRiskControlError_detectsRiskKeywordsAndCodes() {
+        assertTrue(isNcmRiskControlError("当前登录存在安全风险，请稍后再试"))
+        assertTrue(isNcmRiskControlError("触发网易云安全风控验证（8821）"))
+        assertTrue(isNcmRiskControlError("error code: -460 cheating"))
+        assertTrue(isNcmRiskControlError("code 10003"))
+        assertFalse(isNcmRiskControlError("账号或密码错误"))
+        assertFalse(isNcmRiskControlError("验证码错误"))
+        assertFalse(isNcmRiskControlError(null))
+        assertFalse(isNcmRiskControlError(""))
+    }
 }

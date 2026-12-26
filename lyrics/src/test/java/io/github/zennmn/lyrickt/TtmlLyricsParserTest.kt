@@ -216,6 +216,49 @@ class TtmlLyricsParserTest {
         assertNull(decoded.lines.single().duetRightAligned)
     }
 
+    @Test
+    fun parsesSoftLipsL34AndL35WithExtendedXbgSweepTail() = runBlocking {
+        val ttml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tt xmlns="http://www.w3.org/ns/ttml"
+                xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+                xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+                itunes:timing="Word">
+              <body>
+                <div>
+                  <p begin="1:47.677" end="1:52.083" itunes:key="L34" ttm:agent="v2">
+                    <span begin="1:47.677" end="1:48.000">Fuck</span>
+                    <span begin="1:48.000" end="1:48.300"> up </span>
+                    <span begin="1:48.300" end="1:48.600">I&apos;m </span>
+                    <span begin="1:48.600" end="1:49.000">the </span>
+                    <span begin="1:49.000" end="1:49.300">only </span>
+                    <span begin="1:49.300" end="1:49.550">one </span>
+                    <span begin="1:49.550" end="1:49.737">to blame</span>
+                    <span ttm:role="x-bg" begin="1:49.826" end="1:52.083">
+                      <span begin="1:49.826" end="1:50.900">(Only one to blame, </span>
+                      <span begin="1:50.900" end="1:52.083">only one to blame)</span>
+                    </span>
+                  </p>
+                  <p begin="1:49.730" end="1:54.241" itunes:key="L35" ttm:agent="v1">
+                    <span begin="1:49.730" end="1:51.000">Lips of an </span>
+                    <span begin="1:51.000" end="1:54.241">angel, mmm</span>
+                  </p>
+                </div>
+              </body>
+            </tt>
+        """.trimIndent()
+        val parsed = TtmlLyricsParser.parse(ttml)
+        assertEquals(2, parsed.lines.size)
+        val timeline = LyricTimeline(parsed)
+        assertEquals(109_737L, timeline.lines[0].mainEnd)
+        assertEquals(112_083L, timeline.lines[0].backgroundEnd)
+        assertEquals(112_083L, timeline.lines[0].activeEnd)
+        assertEquals(109_737L, timeline.lines[0].sweepTailEnd)
+        val snap = timeline.sync(110_500L)
+        assertEquals(setOf(0, 1), snap.playingLineIndices)
+        assertEquals(setOf(0), snap.expandedBackgroundLineIndices)
+    }
+
     private companion object {
         val FIXTURE = """
             <?xml version="1.0" encoding="UTF-8"?>

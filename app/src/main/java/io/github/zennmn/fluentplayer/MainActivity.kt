@@ -2,7 +2,10 @@ package io.github.zennmn.fluentplayer
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -63,6 +66,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -130,6 +139,12 @@ import io.github.zennmn.fluentplayer.ui.components.PlayerControlsStyle
 import io.github.zennmn.fluentplayer.ui.components.PlayerLayoutStyle
 import io.github.zennmn.fluentplayer.ui.components.fluentDrillTransition
 import io.github.zennmn.fluentplayer.ui.components.fluentTabSlideTransition
+import io.github.zennmn.fluentplayer.ui.components.androidNativeDetailTransition
+import io.github.zennmn.fluentplayer.ui.components.androidNativeTabTransition
+import io.github.zennmn.fluentplayer.ui.components.FullCardTrackSwipeCarousel
+import io.github.zennmn.fluentplayer.ui.components.SwipeCardSnapshot
+import io.github.zennmn.fluentplayer.ui.components.FluentBottomSheet
+import io.github.zennmn.fluentplayer.ui.components.FluentNcmWebViewLoginDialog
 import io.github.zennmn.fluentplayer.ui.components.profile
 import io.github.zennmn.fluentplayer.ui.components.FluentAudioQualitySheet
 import io.github.zennmn.fluentplayer.ui.components.FluentAudioTagsSheet
@@ -380,6 +395,8 @@ private fun FluentPlayerApp(
     var showMoreSheet by remember { mutableStateOf(false) }
     var showCustomizeButtonsSheet by remember { mutableStateOf(false) }
     var showNcmLoginSheet by remember { mutableStateOf(false) }
+    var showNcmWebViewLogin by remember { mutableStateOf(false) }
+    var showErrorLogSheet by remember { mutableStateOf(false) }
     var ncmLoginForVipSlot by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showLyricTuningSheet by remember { mutableStateOf(false) }
@@ -417,7 +434,7 @@ private fun FluentPlayerApp(
     // Hierarchical Back navigation: always step up one level before exiting app
     val hasParentLevel = !isPlayerExpanded && !showQueueSheet && !showTagsSheet &&
         !showOnlineLyricsSheet && !showMoreSheet && !showCustomizeButtonsSheet &&
-        !showNcmLoginSheet && !showAboutDialog && !showLyricTuningSheet && !showViperSheet && !showQualitySheet &&
+        !showNcmLoginSheet && !showNcmWebViewLogin && !showErrorLogSheet && !showAboutDialog && !showLyricTuningSheet && !showViperSheet && !showQualitySheet &&
         !showListeningStatsSheet && !showSleepTimerSheet && !showDownloadManageSheet &&
         downloadTargetSong == null && state.commentsTargetSong == null && state.wikiTargetSong == null &&
         !state.appUpdate.showUpdateDialog && (
@@ -559,6 +576,7 @@ private fun FluentPlayerApp(
                                             onScanLocalLibrary = requestScanLocalLibrary,
                                             onImportScriptSource = { importScriptLauncher.launch(arrayOf("application/javascript", "text/javascript", "text/plain", "*/*")) },
                                             onPickHeroImage = { pickHeroImageLauncher.launch(arrayOf("image/*")) },
+                                            onOpenErrorLogSheet = { showErrorLogSheet = true },
                                             heroBannerBitmap = when (state.heroBannerMode) {
                                                 HeroBannerMode.CUSTOM_IMAGE -> state.heroCustomBitmap
                                                 HeroBannerMode.CURRENT_ARTWORK -> state.artworkBitmap
@@ -665,6 +683,7 @@ private fun FluentPlayerApp(
                                             onScanLocalLibrary = requestScanLocalLibrary,
                                             onImportScriptSource = { importScriptLauncher.launch(arrayOf("application/javascript", "text/javascript", "text/plain", "*/*")) },
                                             onPickHeroImage = { pickHeroImageLauncher.launch(arrayOf("image/*")) },
+                                            onOpenErrorLogSheet = { showErrorLogSheet = true },
                                             heroBannerBitmap = when (state.heroBannerMode) {
                                                 HeroBannerMode.CUSTOM_IMAGE -> state.heroCustomBitmap
                                                 HeroBannerMode.CURRENT_ARTWORK -> state.artworkBitmap
@@ -759,6 +778,7 @@ private fun FluentPlayerApp(
                                         onScanLocalLibrary = requestScanLocalLibrary,
                                         onImportScriptSource = { importScriptLauncher.launch(arrayOf("application/javascript", "text/javascript", "text/plain", "*/*")) },
                                         onPickHeroImage = { pickHeroImageLauncher.launch(arrayOf("image/*")) },
+                                        onOpenErrorLogSheet = { showErrorLogSheet = true },
                                         heroBannerBitmap = resolvedHeroBitmap,
                                         libraryViewMode = libraryViewMode,
                                         onOpenDrawer = { isDrawerOpen = true },
@@ -974,20 +994,8 @@ private fun FluentPlayerApp(
                         transitionSpec = {
                             if (openedDetailBehindPlayer && targetState != null) {
                                 EnterTransition.None togetherWith ExitTransition.None
-                            } else if (targetState != null) {
-                                (
-                                    slideInHorizontally(
-                                        animationSpec = detailMotionProfile.spatialSpring(),
-                                        initialOffsetX = { it },
-                                    ) + fadeIn(tween(detailMotionProfile.enterDurationMs))
-                                    ) togetherWith fadeOut(tween(120))
                             } else {
-                                fadeIn(tween(120)) togetherWith (
-                                    slideOutHorizontally(
-                                        animationSpec = tween(detailMotionProfile.exitDurationMs, easing = detailMotionProfile.exit),
-                                        targetOffsetX = { it },
-                                    ) + fadeOut(tween(detailMotionProfile.exitDurationMs))
-                                    )
+                                androidNativeDetailTransition(opening = targetState != null)
                             }
                         },
                         contentKey = { detail ->
@@ -1306,6 +1314,12 @@ private fun FluentPlayerApp(
                                 showNcmLoginSheet = false
                             }
                         },
+                        onOpenWebViewLogin = {
+                            showNcmLoginSheet = false
+                            viewModel.stopNcmQrLogin()
+                            viewModel.clearNcmPhoneAuthError()
+                            showNcmWebViewLogin = true
+                        },
                         onDismiss = {
                             showNcmLoginSheet = false
                             viewModel.stopNcmQrLogin()
@@ -1319,6 +1333,83 @@ private fun FluentPlayerApp(
                             }
                         },
                     )
+
+                    FluentNcmWebViewLoginDialog(
+                        visible = showNcmWebViewLogin,
+                        forVipSlot = ncmLoginForVipSlot,
+                        onDismiss = { showNcmWebViewLogin = false },
+                        onCookieCaptured = { cookie ->
+                            showNcmWebViewLogin = false
+                            viewModel.loginNcmWithCookie(cookie, forVipSlot = ncmLoginForVipSlot) {}
+                        },
+                    )
+
+                    if (showErrorLogSheet) {
+                        var logText by remember { mutableStateOf(CrashLogStore.buildFullDiagnosticLog(context)) }
+                        FluentBottomSheet(
+                            visible = true,
+                            onDismiss = { showErrorLogSheet = false },
+                            title = "报错与崩溃日志",
+                            subtitle = "支持滚动查看、长按选择或一键复制全部日志",
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(300.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(FluentTheme.colors.controlFill)
+                                        .border(1.dp, FluentTheme.colors.controlStroke, RoundedCornerShape(6.dp))
+                                        .padding(10.dp),
+                                ) {
+                                    SelectionContainer {
+                                        FluentText(
+                                            text = logText,
+                                            style = FluentTheme.typography.badge.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                lineHeight = 16.sp,
+                                            ),
+                                            color = FluentTheme.colors.textPrimary,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(rememberScrollState())
+                                                .horizontalScroll(rememberScrollState()),
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FluentAccentButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("FluentLyric Diagnostic Log", logText))
+                                            Toast.makeText(context, "已复制完整报错日志", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                                    ) {
+                                        FluentText("复制日志", style = FluentTheme.typography.caption, color = FluentTheme.colors.onAccent, maxLines = 1, softWrap = false)
+                                    }
+                                    FluentStandardButton(
+                                        onClick = {
+                                            CrashLogStore.clearAllLogs(context)
+                                            logText = CrashLogStore.buildFullDiagnosticLog(context)
+                                            Toast.makeText(context, "已清空日志", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
+                                    ) {
+                                        FluentText("清空日志", style = FluentTheme.typography.caption, color = FluentTheme.colors.danger, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     FluentAboutDialog(
                         visible = showAboutDialog,
@@ -1488,6 +1579,7 @@ private fun MainTabContent(
     onScanLocalLibrary: () -> Unit = {},
     onImportScriptSource: () -> Unit = {},
     onPickHeroImage: () -> Unit = {},
+    onOpenErrorLogSheet: () -> Unit = {},
     heroBannerBitmap: android.graphics.Bitmap? = null,
     libraryViewMode: Int = 0,
     onOpenDrawer: (() -> Unit)? = null,
@@ -1496,7 +1588,7 @@ private fun MainTabContent(
     val curvePreset = LocalMotionCurvePreset.current
     AnimatedContent(
         targetState = selectedTab,
-        transitionSpec = { fluentTabSlideTransition(forward = targetState > initialState, preset = curvePreset) },
+        transitionSpec = { androidNativeTabTransition() },
         modifier = modifier,
         label = "mainTabContent",
     ) { tab ->
@@ -1555,6 +1647,7 @@ private fun MainTabContent(
                 onImportBackup = onImportBackup,
                 onImportScriptSource = onImportScriptSource,
                 onPickHeroImage = onPickHeroImage,
+                onOpenErrorLogSheet = onOpenErrorLogSheet,
                 heroBannerBitmap = heroBannerBitmap,
                 onOpenDrawer = onOpenDrawer,
             )
@@ -2044,8 +2137,6 @@ private fun FluentMiniPlayerBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = FluentTheme.colors
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
     val motionProfile = LocalMotionCurvePreset.current.profile()
     val track = state.queue.currentTrack ?: return
     val cornerDp = FluentTheme.shapes.cardRadius
@@ -2053,8 +2144,6 @@ private fun FluentMiniPlayerBar(
     val progress = if (state.durationMs > 0L) {
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
-    val horizontalOffsetX = remember(track.id) { Animatable(0f) }
-    val swipeSkipThresholdPx = with(density) { 64.dp.toPx() }
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -2063,203 +2152,191 @@ private fun FluentMiniPlayerBar(
         label = "miniPlayerPressScale",
     )
 
-    FluentAcrylicSurface(
-        acrylicEnabled = state.acrylicEnabled,
-        hazeState = hazeState,
-        blurTarget = blurTarget,
-        blurRadius = 28.dp,
-        shape = shape,
-        borderColor = colors.cardStroke,
-        borderWidth = 1.dp,
-        ambientColor = state.artworkSeedColor ?: colors.accent,
-        showTopHighlight = true,
+    val prevTrack = state.queue.items.getOrNull(state.queue.peekPreviousIndex())
+    val nextTrack = state.queue.items.getOrNull(state.queue.peekNextIndex(autoAdvance = false))
+    val currentSnap = SwipeCardSnapshot(
+        trackId = track.id,
+        title = track.displayTitle,
+        artist = track.displayArtist,
+        subtitle = "${track.displayArtist} · ${state.lyricSourceLabel}",
+        artwork = state.artworkBitmap,
+    )
+    val prevSnap = prevTrack?.takeIf { state.queue.items.size > 1 }?.let {
+        SwipeCardSnapshot(
+            trackId = it.id,
+            title = it.displayTitle,
+            artist = it.displayArtist,
+            subtitle = it.displayArtist,
+            artwork = state.prevArtworkBitmap,
+        )
+    }
+    val nextSnap = nextTrack?.takeIf { state.queue.items.size > 1 }?.let {
+        SwipeCardSnapshot(
+            trackId = it.id,
+            title = it.displayTitle,
+            artist = it.displayArtist,
+            subtitle = it.displayArtist,
+            artwork = state.nextArtworkBitmap,
+        )
+    }
+
+    FullCardTrackSwipeCarousel(
+        current = currentSnap,
+        prev = prevSnap,
+        next = nextSnap,
+        canSkip = state.queue.items.size > 1,
+        onSwipeNext = onSkipNext,
+        onSwipePrevious = onSkipPrevious,
+        swipeBlurEnabled = state.coverSwipeBlurEnabled,
+        onVerticalDragUp = onVerticalSwipeDrag,
+        onVerticalRelease = onVerticalSwipeRelease,
         modifier = modifier
             .fillMaxWidth()
-            .onGloballyPositioned { coords ->
-                if (!isShellActive && !isPressed && containerAlpha > 0.99f) {
-                    onContainerBoundsChanged?.invoke(coords.boundsInRoot(), cornerDp.value)
-                }
-            }
-            .graphicsLayer {
-                alpha = containerAlpha.coerceIn(0f, 1f)
-                scaleX = pressScale
-                scaleY = pressScale
-            }
-            .clip(shape)
-            .pointerInput(track.id, onVerticalSwipeDrag != null && onVerticalSwipeRelease != null) {
-                val tracker = VelocityTracker()
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    tracker.resetTracking()
-                    tracker.addPosition(down.uptimeMillis, down.position)
-                    var lockedMode = 0 // 0 = undecided, 1 = horizontal, 2 = vertical up
-                    var totalH = 0f
-                    val dragChange = awaitTouchSlopOrCancellation(down.id) { change, over ->
-                        if (abs(over.x) > abs(over.y)) {
-                            lockedMode = 1
-                            change.consume()
-                            totalH = over.x
-                            scope.launch { horizontalOffsetX.snapTo((over.x * 0.45f).coerceIn(-68f, 68f)) }
-                        } else if (over.y < 0f && onVerticalSwipeDrag != null && onVerticalSwipeRelease != null) {
-                            lockedMode = 2
-                            change.consume()
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            onVerticalSwipeDrag(over.y)
-                        }
-                    }
-                    if (dragChange != null && lockedMode != 0) {
-                        val completed = drag(dragChange.id) { change ->
-                            val delta = change.positionChange()
-                            if (lockedMode == 1) {
-                                change.consume()
-                                totalH += delta.x
-                                scope.launch { horizontalOffsetX.snapTo((totalH * 0.45f).coerceIn(-68f, 68f)) }
-                            } else if (lockedMode == 2) {
-                                change.consume()
-                                tracker.addPosition(change.uptimeMillis, change.position)
-                                onVerticalSwipeDrag?.invoke(delta.y)
-                            }
-                        }
-                        if (lockedMode == 1) {
-                            if (completed) {
-                                when {
-                                    totalH < -swipeSkipThresholdPx -> onSkipNext()
-                                    totalH > swipeSkipThresholdPx -> onSkipPrevious()
-                                }
-                            }
-                            scope.launch {
-                                horizontalOffsetX.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = motionProfile.bounceSpring(visibilityThreshold = 0.5f),
-                                )
-                            }
-                        } else if (lockedMode == 2) {
-                            val vy = if (completed) tracker.calculateVelocity().y else 0f
-                            onVerticalSwipeRelease?.invoke(vy)
-                        }
-                    }
-                }
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = LocalIndication.current,
-                onClick = onExpand,
-            ),
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-        Column(
+            .graphicsLayer { alpha = containerAlpha.coerceIn(0f, 1f) },
+    ) { snap, isCenter, isIdle ->
+        FluentAcrylicSurface(
+            acrylicEnabled = state.acrylicEnabled,
+            hazeState = hazeState,
+            blurTarget = blurTarget,
+            blurRadius = 28.dp,
+            shape = shape,
+            borderColor = colors.cardStroke,
+            borderWidth = 1.dp,
+            ambientColor = state.artworkSeedColor ?: colors.accent,
+            showTopHighlight = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .graphicsLayer { translationX = horizontalOffsetX.value },
+                .onGloballyPositioned { coords ->
+                    if (isCenter && isIdle && !isShellActive && !isPressed && containerAlpha > 0.99f) {
+                        onContainerBoundsChanged?.invoke(coords.boundsInRoot(), cornerDp.value)
+                    }
+                }
+                .graphicsLayer {
+                    if (isCenter) {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                    }
+                }
+                .clip(shape)
+                .clickable(
+                    enabled = isCenter,
+                    interactionSource = interactionSource,
+                    indication = LocalIndication.current,
+                    onClick = onExpand,
+                ),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp)
-                    .background(colors.textPrimary.copy(alpha = 0.08f)),
-            ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progress)
+                        .fillMaxWidth()
                         .height(2.5.dp)
-                        .background(colors.accent),
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .onGloballyPositioned { coords ->
-                            if (!isShellActive && !hideArtwork && !isPressed && containerAlpha > 0.99f) {
-                                onArtworkBoundsChanged?.invoke(coords.boundsInRoot())
-                            }
-                        }
-                        .graphicsLayer { alpha = if (hideArtwork) 0f else 1f }
-                        .clip(RoundedCornerShape(FluentTheme.shapes.controlRadius))
-                        .background(colors.accentContainer)
-                        .border(1.dp, colors.controlStroke, RoundedCornerShape(FluentTheme.shapes.controlRadius)),
-                    contentAlignment = Alignment.Center,
+                        .background(colors.textPrimary.copy(alpha = 0.08f)),
                 ) {
-                    val bmp = state.artworkBitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        FluentIcon(
-                            imageVector = FluentIcons.MusicNote,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(18.dp),
+                    if (isCenter) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress)
+                                .height(2.5.dp)
+                                .background(colors.accent),
                         )
                     }
                 }
-                Spacer(Modifier.width(10.dp))
-                Column(
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .onGloballyPositioned { coords ->
-                            if (!isShellActive && !hideArtwork && !isPressed && containerAlpha > 0.99f) {
-                                onTitleBoundsChanged?.invoke(coords.boundsInRoot())
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .onGloballyPositioned { coords ->
+                                if (isCenter && isIdle && !isShellActive && !hideArtwork && !isPressed && containerAlpha > 0.99f) {
+                                    onArtworkBoundsChanged?.invoke(coords.boundsInRoot())
+                                }
                             }
+                            .graphicsLayer { alpha = if (isCenter && hideArtwork) 0f else 1f }
+                            .clip(RoundedCornerShape(FluentTheme.shapes.controlRadius))
+                            .background(colors.accentContainer)
+                            .border(1.dp, colors.controlStroke, RoundedCornerShape(FluentTheme.shapes.controlRadius)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val bmp = snap.artwork
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            FluentIcon(
+                                imageVector = FluentIcons.MusicNote,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
-                        .graphicsLayer { alpha = if (hideArtwork) 0f else 1f },
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
-                    FluentText(
-                        text = track.displayTitle,
-                        style = FluentTheme.typography.bodyStrong,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    FluentText(
-                        text = "${track.displayArtist} · ${state.lyricSourceLabel}",
-                        style = FluentTheme.typography.caption,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                FluentSubtleIconButton(
-                    onClick = onOpenQueue,
-                    imageVector = FluentIcons.Queue,
-                    contentDescription = "播放队列",
-                    tint = colors.textSecondary,
-                    size = 34.dp,
-                    iconSize = 17.dp,
-                )
-                Spacer(Modifier.width(2.dp))
-                val miniPlayInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(FluentTheme.shapes.controlRadius))
-                        .background(colors.accent, RoundedCornerShape(FluentTheme.shapes.controlRadius))
-                        .clickable(
-                            interactionSource = miniPlayInteraction,
-                            indication = LocalIndication.current,
-                            onClick = onTogglePlayPause,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AnimatedPlayPauseIcon(
-                        isPlaying = state.isPlaying,
-                        contentDescription = if (state.isPlaying) "暂停" else "播放",
-                        tint = colors.onAccent,
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .onGloballyPositioned { coords ->
+                                if (isCenter && isIdle && !isShellActive && !hideArtwork && !isPressed && containerAlpha > 0.99f) {
+                                    onTitleBoundsChanged?.invoke(coords.boundsInRoot())
+                                }
+                            }
+                            .graphicsLayer { alpha = if (isCenter && hideArtwork) 0f else 1f },
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        FluentText(
+                            text = snap.title,
+                            style = FluentTheme.typography.bodyStrong,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FluentText(
+                            text = snap.subtitle,
+                            style = FluentTheme.typography.caption,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    FluentSubtleIconButton(
+                        onClick = { if (isCenter) onOpenQueue() },
+                        imageVector = FluentIcons.Queue,
+                        contentDescription = "播放队列",
+                        tint = colors.textSecondary,
+                        size = 34.dp,
                         iconSize = 17.dp,
                     )
+                    Spacer(Modifier.width(2.dp))
+                    val miniPlayInteraction = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(FluentTheme.shapes.controlRadius))
+                            .background(colors.accent, RoundedCornerShape(FluentTheme.shapes.controlRadius))
+                            .clickable(
+                                enabled = isCenter,
+                                interactionSource = miniPlayInteraction,
+                                indication = LocalIndication.current,
+                                onClick = onTogglePlayPause,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AnimatedPlayPauseIcon(
+                            isPlaying = isCenter && state.isPlaying,
+                            contentDescription = if (state.isPlaying) "暂停" else "播放",
+                            tint = colors.onAccent,
+                            iconSize = 17.dp,
+                        )
+                    }
                 }
             }
-        }
         }
     }
 }

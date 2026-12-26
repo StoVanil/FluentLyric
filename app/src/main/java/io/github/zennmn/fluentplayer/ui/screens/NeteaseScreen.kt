@@ -90,6 +90,8 @@ import io.github.zennmn.fluentplayer.ui.components.FLUENT_HERO_COLLAPSE_TRAVEL_D
 import io.github.zennmn.fluentplayer.ui.components.HeroBannerMode
 import io.github.zennmn.fluentplayer.ui.components.HeroListeningStatsOverlay
 import io.github.zennmn.fluentplayer.ui.components.LocalMotionCurvePreset
+import io.github.zennmn.fluentplayer.ui.components.androidNativeDetailTransition
+import io.github.zennmn.fluentplayer.ui.components.androidNativeTabTransition
 import io.github.zennmn.fluentplayer.ui.components.fluentCardReveal
 import io.github.zennmn.fluentplayer.ui.components.fluentCrossfadeTransition
 import io.github.zennmn.fluentplayer.ui.components.fluentDrillTransition
@@ -140,12 +142,12 @@ fun NeteaseScreen(
     LaunchedEffect(useMobileHeroHeader, subTab, inDetailForHeader, state.heroTitleBarEnabled, manuallyCollapsed) {
         if (!useMobileHeroHeader) return@LaunchedEffect
         when {
-            !state.heroTitleBarEnabled || inDetailForHeader || subTab == 1 -> heroCollapseState.snapTo(collapsed = true)
-            subTab == 0 && !manuallyCollapsed && recommendListState.firstVisibleItemIndex == 0 && recommendListState.firstVisibleItemScrollOffset == 0 -> {
+            !state.heroTitleBarEnabled || inDetailForHeader -> heroCollapseState.snapTo(collapsed = true)
+            subTab != 0 -> heroCollapseState.animateTo(collapsed = true)
+            !manuallyCollapsed && recommendListState.firstVisibleItemIndex == 0 && recommendListState.firstVisibleItemScrollOffset == 0 -> {
                 heroCollapseState.animateTo(collapsed = false)
             }
-            subTab == 0 && manuallyCollapsed -> heroCollapseState.animateTo(collapsed = true)
-            subTab == 2 -> heroCollapseState.animateTo(collapsed = manuallyCollapsed)
+            manuallyCollapsed -> heroCollapseState.animateTo(collapsed = true)
         }
     }
     val activeHeroCollapse = heroCollapseState.progress
@@ -174,7 +176,7 @@ fun NeteaseScreen(
         val detailKey = if (selectedPlaylist != null) "playlist" else "main"
         AnimatedContent(
             targetState = detailKey,
-            transitionSpec = { fluentDrillTransition(drillingIn = targetState != "main", preset = curvePreset) },
+            transitionSpec = { androidNativeDetailTransition(opening = targetState != "main") },
             label = "ncmPlaylistDrill",
         ) { activeKey ->
         if (activeKey == "playlist" && selectedPlaylist != null) {
@@ -244,7 +246,7 @@ fun NeteaseScreen(
         } else {
             AnimatedContent(
                 targetState = subTab,
-                transitionSpec = { fluentTabSlideTransition(forward = targetState > initialState, preset = curvePreset) },
+                transitionSpec = { androidNativeTabTransition() },
                 label = "ncmSubTabSlide",
             ) { activeSubTab ->
             when (activeSubTab) {
@@ -769,7 +771,7 @@ fun NeteaseScreen(
                     parentIcon = FluentIcons.MusicNote,
                     ribbonQuotes = ribbonQuotes,
                     versionText = "v${BuildConfig.VERSION_NAME}",
-                    heroEnabled = state.heroTitleBarEnabled && subTab != 1 && !inDetail,
+                    heroEnabled = state.heroTitleBarEnabled && !inDetail,
                     bannerMode = state.heroBannerMode,
                     bannerBitmap = heroBannerBitmap,
                     collapseProgress = activeHeroCollapse,
@@ -782,14 +784,20 @@ fun NeteaseScreen(
                             else -> onOpenDrawer()
                         }
                     },
-                    onToggleCollapse = {
-                        val next = !heroCollapseState.isCollapsed
-                        manuallyCollapsed = next
-                        heroCollapseState.animateTo(next)
-                    },
+                    onToggleCollapse = if (subTab == 0 && !inDetail) {
+                        {
+                            val next = !heroCollapseState.isCollapsed
+                            manuallyCollapsed = next
+                            heroCollapseState.animateTo(next)
+                        }
+                    } else null,
                     isManuallyCollapsed = heroCollapseState.isCollapsed,
-                    onBannerDragDelta = { heroCollapseState.consumeBannerDrag(it) },
-                    onBannerDragStopped = { heroCollapseState.settleBannerDrag(it) },
+                    onBannerDragDelta = if (subTab == 0 && !inDetail) {
+                        { heroCollapseState.consumeBannerDrag(it) }
+                    } else null,
+                    onBannerDragStopped = if (subTab == 0 && !inDetail) {
+                        { heroCollapseState.settleBannerDrag(it) }
+                    } else null,
                     hazeState = ncmHazeState,
                     acrylicEnabled = false,
                     bannerBrandSubtitle = "云端发现 · 共享 VIP 音源与在线逐字歌词",
@@ -861,8 +869,8 @@ fun NeteaseScreen(
                         } else {
                             FluentBadge(
                                 text = state.ncmAccount.nickname.take(6),
-                                containerColor = if (state.heroTitleBarEnabled && activeHeroCollapse < 0.55f) Color.White.copy(alpha = 0.22f) else colors.controlFill,
-                                contentColor = if (state.heroTitleBarEnabled && activeHeroCollapse < 0.55f) Color.White else colors.textPrimary,
+                                containerColor = if (state.heroTitleBarEnabled && !inDetail && activeHeroCollapse < 0.55f) Color.White.copy(alpha = 0.22f) else colors.controlFill,
+                                contentColor = if (state.heroTitleBarEnabled && !inDetail && activeHeroCollapse < 0.55f) Color.White else colors.textPrimary,
                                 modifier = Modifier.clickable { viewModel.openNcmUser(state.ncmAccount.uid) },
                             )
                         }

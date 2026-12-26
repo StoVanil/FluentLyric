@@ -45,6 +45,7 @@ private const val PRESENTATION_REDUCED_MOTION = 1 shl 3
 private const val PRESENTATION_PLAYING = 1 shl 4
 private const val PRESENTATION_DEFER_BACKGROUND_SLIDE = 1 shl 5
 private const val PRESENTATION_ACTIVE_RANGE = 1 shl 6
+private const val PRESENTATION_TRAILING_BACKING = 1 shl 7
 
 /**
  * Computes progressive blur radius (in dp) for a lyric row entering the top or bottom
@@ -1759,9 +1760,14 @@ open class NativeLyricsView @JvmOverloads constructor(
             floor == null || it >= floor ||
                 (current != null && it > current.scrollToIndex && it in current.playingLineIndices)
         }
+        val tlLine = line?.let { timeline?.lines?.getOrNull(it) }
+        val trailingBackingActive = line != null && current != null && tlLine != null &&
+            tlLine.hasBackground && tlLine.backgroundEnd > tlLine.mainEnd &&
+            line in current.playingLineIndices && line in current.expandedBackgroundLineIndices &&
+            lyricTime < tlLine.backgroundEnd
         val emphasized = activeLine != null && current != null && activeLine in current.highlightedLineIndices
         val tail = activeLine != null && current != null && activeLine in current.sweepTailLineIndices
-        val background = activeLine != null && current != null && activeLine in current.expandedBackgroundLineIndices
+        val background = (activeLine != null && current != null && activeLine in current.expandedBackgroundLineIndices) || trailingBackingActive
         val foregroundActive = emphasized || tail
         val latest = current?.latestHighlightedIndex
         val inActiveRange = line != null && current != null && latest != null &&
@@ -1793,13 +1799,15 @@ open class NativeLyricsView @JvmOverloads constructor(
             (if (reduced) PRESENTATION_REDUCED_MOTION else 0) or
             (if (presentationPlaying) PRESENTATION_PLAYING else 0) or
             (if (deferBackingSlide) PRESENTATION_DEFER_BACKGROUND_SLIDE else 0) or
-            (if (inActiveRange) PRESENTATION_ACTIVE_RANGE else 0)
+            (if (inActiveRange) PRESENTATION_ACTIVE_RANGE else 0) or
+            (if (trailingBackingActive) PRESENTATION_TRAILING_BACKING else 0)
         val presentationChanged = holder.presentationBits != presentationBits
         if (snap || presentationChanged) {
             frameWork?.let { it.presentationCommits++ }
             holder.presentationBits = presentationBits
             view.setLinePresentation(emphasized, snap || reduced, now,
                 mainTail = tail, backgroundExpanded = background,
+                backingEmphasized = emphasized || trailingBackingActive,
                 animationDelayMs = (holder.staggerUntil - now).coerceAtLeast(0L),
                 deferBackingSlide = deferBackingSlide,
                 backingSpring = scrollParameters,
@@ -1818,13 +1826,13 @@ open class NativeLyricsView @JvmOverloads constructor(
         }
         // The viewport clips drawing. Crossing its edge must not change a row's opacity
         // or leave it invisible until another presentation event makes it redraw.
-        updateWrapperOpacity(holder, row, foregroundActive, now)
+        updateWrapperOpacity(holder, row, foregroundActive || trailingBackingActive, now)
         if (positioned && !previewFocus) {
             // Pass the translated visible bounds so rows crossing top/bottom fade zones
             // smoothly receive edge-blur hiding as they scroll or spring into the edge.
             val inViewport = isInViewport(view, ignoreTranslation = false, top = visibleTop, bottom = visibleBottom)
             val creditsAtEnd = line == null && current?.isEndOfSong == true
-            updateBlur(holder, row, current, foregroundActive || inActiveRange || creditsAtEnd, inViewport, now)
+            updateBlur(holder, row, current, foregroundActive || trailingBackingActive || inActiveRange || creditsAtEnd, inViewport, now)
         }
     }
 

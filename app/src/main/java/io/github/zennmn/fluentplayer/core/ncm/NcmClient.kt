@@ -113,6 +113,27 @@ fun chunkTrackIdsForDetail(
 }
 
 /**
+ * Detects NetEase risk-control / environment-verification failures so UI can guide
+ * the user to the official WebView login flow.
+ */
+fun isNcmRiskControlError(message: String?): Boolean {
+    if (message.isNullOrBlank()) return false
+    val lower = message.lowercase()
+    return message.contains("风险") ||
+        message.contains("安全") ||
+        message.contains("风控") ||
+        message.contains("环境") ||
+        message.contains("人机验证") ||
+        message.contains("行为验证") ||
+        message.contains("安全验证") ||
+        lower.contains("8821") ||
+        lower.contains("10003") ||
+        lower.contains("10004") ||
+        lower.contains("-460") ||
+        lower.contains("cheating")
+}
+
+/**
  * Dual-mode Netease Cloud Music client derived from `SPlayer-Dev/ncm-api-rs` (WTFPL):
  * 1) Built-in direct mode: executes WEAPI / EAPI encryption directly on device (zero `.so` / server needed).
  * 2) External `ncm-server` mode: delegates to a user-hosted `ncm-api-rs --features server` HTTP endpoint.
@@ -493,6 +514,7 @@ class NcmClient(context: Context) {
                 val cleanPhone = phone.trim().filter(Char::isDigit)
                 val cleanCt = countryCode.trim().filter(Char::isDigit).ifBlank { "86" }
                 require(cleanPhone.length >= 6) { "请输入有效的手机号" }
+                ensureAnonymousIfNeeded()
                 val res = if (useExternalServer && serverBaseUrl.isNotBlank()) {
                     serverGet(
                         "/captcha/sent",
@@ -509,21 +531,21 @@ class NcmClient(context: Context) {
                             put("cellphone", cleanPhone)
                             put("ctcode", cleanCt)
                         },
-                        mode = CryptoMode.WEAPI,
+                        mode = CryptoMode.EAPI,
                     )
                 }
                 val code = res.body["code"]?.jsonPrimitive?.intOrNull ?: 0
                 if (code != 200) {
-                    val msg = res.body["message"]?.jsonPrimitive?.contentOrNull
+                    val rawMsg = res.body["message"]?.jsonPrimitive?.contentOrNull
                         ?: res.body["msg"]?.jsonPrimitive?.contentOrNull
-                        ?: "发送验证码失败（状态码 $code）"
+                    val msg = mapMobileAuthError(code, rawMsg, defaultMsg = "发送验证码失败（状态码 $code）")
                     throw IllegalStateException(msg)
                 }
             }
         }
 
     /**
-     * Ported from MeiloX mobile SMS login flow: verifies SMS code and stores account cookies.
+     * Ported from MeiloX mobile SMS login flow: verifies SMS code via EAPI and stores account cookies.
      */
     suspend fun loginWithMobileSms(
         phone: String,
@@ -537,6 +559,7 @@ class NcmClient(context: Context) {
             val cleanCode = captcha.trim().filter(Char::isDigit)
             require(cleanPhone.length >= 6) { "请输入有效的手机号" }
             require(cleanCode.length >= 4) { "请输入完整的短信验证码" }
+            ensureAnonymousIfNeeded()
 
             val res = if (useExternalServer && serverBaseUrl.isNotBlank()) {
                 serverGet(
@@ -550,14 +573,15 @@ class NcmClient(context: Context) {
                 )
             } else {
                 directPost(
-                    uri = "/api/login/cellphone",
+                    uri = "/api/w/login/cellphone",
                     data = buildJsonObject {
+                        put("type", 1)
                         put("phone", cleanPhone)
                         put("countrycode", cleanCt)
                         put("captcha", cleanCode)
-                        put("rememberLogin", "true")
+                        put("remember", "true")
                     },
-                    mode = CryptoMode.WEAPI,
+                    mode = CryptoMode.EAPI,
                 )
             }
             finalizeMobileLoginResponse(res, saveToVip)
@@ -565,7 +589,7 @@ class NcmClient(context: Context) {
     }
 
     /**
-     * Ported from MeiloX mobile password login flow: hashes password with MD5 before submission.
+     * Ported from MeiloX mobile password login flow: hashes password with MD5 before EAPI submission.
      */
     suspend fun loginWithMobilePassword(
         phone: String,
@@ -579,6 +603,7 @@ class NcmClient(context: Context) {
             require(cleanPhone.length >= 6) { "请输入有效的手机号" }
             require(password.isNotEmpty()) { "请输入登录密码" }
             val md5Password = NcmCrypto.md5HexLower(password.toByteArray(StandardCharsets.UTF_8))
+            ensureAnonymousIfNeeded()
 
             val res = if (useExternalServer && serverBaseUrl.isNotBlank()) {
                 serverGet(
@@ -592,31 +617,45 @@ class NcmClient(context: Context) {
                 )
             } else {
                 directPost(
-                    uri = "/api/login/cellphone",
+                    uri = "/api/w/login/cellphone",
                     data = buildJsonObject {
+                        put("type", 1)
                         put("phone", cleanPhone)
                         put("countrycode", cleanCt)
                         put("password", md5Password)
-                        put("rememberLogin", "true")
+                        put("remember", "true")
                     },
-                    mode = CryptoMode.WEAPI,
+                    mode = CryptoMode.EAPI,
                 )
             }
             finalizeMobileLoginResponse(res, saveToVip)
         }
     }
 
+    private fun mapMobileAuthError(code: Int, rawMsg: String?, defaultMsg: String): String {
+        val base = rawMsg?.takeIf { it.isNotBlank() }
+        return when (code) {
+            8821, 10003, 10004, -460 -> {
+                val label = base ?: "触发网易云安全风控验证（$code）"
+                "$label，请使用下方「官方网页安全登录」或二维码完成验证"
+            }
+            502 -> base ?: "账号或密码错误"
+            503 -> base ?: "验证码错误"
+            400 -> base ?: "请求参数错误或账号格式不正确"
+            else -> base ?: defaultMsg
+        }
+    }
+
     private suspend fun finalizeMobileLoginResponse(res: RawResponse, saveToVip: Boolean): NcmAccount {
         val code = res.body["code"]?.jsonPrimitive?.intOrNull ?: 0
         if (code != 200) {
-            val msg = res.body["message"]?.jsonPrimitive?.contentOrNull
+            val rawMsg = res.body["message"]?.jsonPrimitive?.contentOrNull
                 ?: res.body["msg"]?.jsonPrimitive?.contentOrNull
-                ?: when (code) {
-                    502 -> "账号或密码错误"
-                    503 -> "验证码错误"
-                    400 -> "请求参数错误或账号格式不正确"
-                    else -> "登录失败（状态码 $code），若触发风控请改用二维码登录"
-                }
+            val msg = mapMobileAuthError(
+                code = code,
+                rawMsg = rawMsg,
+                defaultMsg = "登录失败（状态码 $code），若触发风控请改用官方网页安全登录或二维码",
+            )
             throw IllegalStateException(msg)
         }
         val bodyCookie = res.body["cookie"]?.jsonPrimitive?.contentOrNull.orEmpty()

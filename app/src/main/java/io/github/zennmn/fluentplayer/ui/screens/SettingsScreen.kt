@@ -117,6 +117,7 @@ import io.github.zennmn.fluentplayer.ui.components.PlayerBackgroundConfig
 import io.github.zennmn.fluentplayer.ui.components.PlayerBackgroundMode
 import io.github.zennmn.fluentplayer.ui.components.PlayerControlsStyle
 import io.github.zennmn.fluentplayer.ui.components.PlayerLayoutStyle
+import io.github.zennmn.fluentplayer.ui.components.androidNativeDetailTransition
 import io.github.zennmn.fluentplayer.ui.components.fluentDrillTransition
 import io.github.zennmn.fluentplayer.ui.components.profile
 import io.github.zennmn.fluentplayer.ui.components.rememberFluentHeroCollapseState
@@ -158,6 +159,7 @@ fun SettingsScreen(
     onImportBackup: () -> Unit = {},
     onImportScriptSource: () -> Unit = {},
     onPickHeroImage: () -> Unit = {},
+    onOpenErrorLogSheet: () -> Unit = {},
     heroBannerBitmap: android.graphics.Bitmap? = null,
     onOpenDrawer: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -253,6 +255,7 @@ fun SettingsScreen(
                         onImportBackup = onImportBackup,
                         onImportScriptSource = onImportScriptSource,
                         onPickHeroImage = onPickHeroImage,
+                        onOpenErrorLogSheet = onOpenErrorLogSheet,
                     )
                 }
             }
@@ -262,12 +265,13 @@ fun SettingsScreen(
 
     // Phone portrait: NestedScroll-driven non-overlapping Column (zero jitter, zero 1-row jump, 1:1 finger lock)
     val settingsHazeState = rememberHazeState()
+    val showSettingsHero = state.heroTitleBarEnabled && selectedCategory == SettingsCategory.ABOUT
     val heroCollapseState = rememberFluentHeroCollapseState(
         initialCollapsed = state.heroDefaultCollapsed,
-        enabled = state.heroTitleBarEnabled,
+        enabled = showSettingsHero,
     )
-    LaunchedEffect(selectedCategory, state.heroDefaultCollapsed, state.heroTitleBarEnabled) {
-        heroCollapseState.snapTo(if (!state.heroTitleBarEnabled) true else state.heroDefaultCollapsed)
+    LaunchedEffect(selectedCategory, state.heroDefaultCollapsed, showSettingsHero) {
+        heroCollapseState.snapTo(if (!showSettingsHero) true else state.heroDefaultCollapsed)
     }
     val activeCollapseProgress = heroCollapseState.progress
     val rootListState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -284,7 +288,7 @@ fun SettingsScreen(
             childTitle = selectedCategory?.title,
             parentIcon = FluentIcons.Settings,
             versionText = "v${BuildConfig.VERSION_NAME}",
-            heroEnabled = state.heroTitleBarEnabled,
+            heroEnabled = showSettingsHero,
             bannerMode = state.heroBannerMode,
             bannerBitmap = heroBannerBitmap,
             collapseProgress = activeCollapseProgress,
@@ -293,10 +297,12 @@ fun SettingsScreen(
                 if (onOpenDrawer != null) onOpenDrawer()
                 else onSelectCategory(null)
             },
-            onToggleCollapse = { heroCollapseState.animateTo(!heroCollapseState.isCollapsed) },
+            onToggleCollapse = if (showSettingsHero) {
+                { heroCollapseState.animateTo(!heroCollapseState.isCollapsed) }
+            } else null,
             isManuallyCollapsed = heroCollapseState.isCollapsed,
-            onBannerDragDelta = { heroCollapseState.consumeBannerDrag(it) },
-            onBannerDragStopped = { heroCollapseState.settleBannerDrag(it) },
+            onBannerDragDelta = if (showSettingsHero) { { heroCollapseState.consumeBannerDrag(it) } } else null,
+            onBannerDragStopped = if (showSettingsHero) { { heroCollapseState.settleBannerDrag(it) } } else null,
             hazeState = settingsHazeState,
             acrylicEnabled = false,
             bannerBrandSubtitle = selectedCategory?.subtitle ?: "WinUI 3 / FluentAvalonia 风格 · 全局设置",
@@ -306,7 +312,7 @@ fun SettingsScreen(
                         onClick = { onSelectCategory(null) },
                         imageVector = FluentIcons.ChevronLeft,
                         contentDescription = "返回分类列表",
-                        tint = if (state.heroTitleBarEnabled && activeCollapseProgress < 0.55f) Color.White else colors.textSecondary,
+                        tint = if (showSettingsHero && activeCollapseProgress < 0.55f) Color.White else colors.textSecondary,
                         containerColor = Color.Transparent,
                         size = 34.dp,
                         iconSize = 17.dp,
@@ -317,7 +323,7 @@ fun SettingsScreen(
 
         AnimatedContent(
             targetState = selectedCategory,
-            transitionSpec = { fluentDrillTransition(drillingIn = targetState != null, preset = curvePreset) },
+            transitionSpec = { androidNativeDetailTransition(opening = targetState != null) },
             contentKey = { it?.id ?: "root" },
             label = "settingsLevelTransition",
             modifier = Modifier
@@ -366,6 +372,7 @@ fun SettingsScreen(
                         onImportBackup = onImportBackup,
                         onImportScriptSource = onImportScriptSource,
                         onPickHeroImage = onPickHeroImage,
+                        onOpenErrorLogSheet = onOpenErrorLogSheet,
                     )
                 }
             }
@@ -472,6 +479,7 @@ private fun SettingsCategoryDetail(
     onImportBackup: () -> Unit,
     onImportScriptSource: () -> Unit,
     onPickHeroImage: () -> Unit = {},
+    onOpenErrorLogSheet: () -> Unit = {},
 ) {
     when (category) {
         SettingsCategory.APPEARANCE -> AppearanceSection(
@@ -507,6 +515,7 @@ private fun SettingsCategoryDetail(
             state = state,
             viewModel = viewModel,
             onOpenAbout = onOpenAbout,
+            onOpenErrorLogSheet = onOpenErrorLogSheet,
         )
     }
 }
@@ -2057,6 +2066,7 @@ private fun AboutSection(
     state: PlayerUiState,
     viewModel: PlayerViewModel,
     onOpenAbout: () -> Unit,
+    onOpenErrorLogSheet: () -> Unit = {},
 ) {
     val colors = FluentTheme.colors
     val context = LocalContext.current
@@ -2065,7 +2075,6 @@ private fun AboutSection(
     var repoInput by remember(update.githubRepo) { mutableStateOf(update.githubRepo) }
     var mirrorInput by remember(update.customMirrorPrefix) { mutableStateOf(update.customMirrorPrefix) }
     var showOpenSourceInfoBar by remember { mutableStateOf(true) }
-    var showErrorLogSheet by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (showOpenSourceInfoBar) {
@@ -2080,7 +2089,7 @@ private fun AboutSection(
             onOpenRepo = { ApkUpdateInstaller.openExternalUrl(context, "https://github.com/${update.githubRepo}") },
             onOpenReleases = { ApkUpdateInstaller.openExternalUrl(context, "https://github.com/${update.githubRepo}/releases") },
             onOpenIssues = { ApkUpdateInstaller.openExternalUrl(context, "https://github.com/${update.githubRepo}/issues") },
-            onOpenDiagnostics = { showErrorLogSheet = true },
+            onOpenDiagnostics = onOpenErrorLogSheet,
             onOpenSafeMode = { context.startActivity(Intent(context, CrashSafeModeActivity::class.java)) },
         )
         FluentCard(modifier = Modifier.fillMaxWidth()) {
@@ -2328,7 +2337,7 @@ private fun AboutSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     FluentAccentButton(
-                        onClick = { showErrorLogSheet = true },
+                        onClick = onOpenErrorLogSheet,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     ) {
@@ -2342,74 +2351,6 @@ private fun AboutSection(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     ) {
                         FluentText("进入安全模式", style = FluentTheme.typography.caption, color = colors.textPrimary, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-        }
-
-        if (showErrorLogSheet) {
-            var logText by remember { mutableStateOf(CrashLogStore.buildFullDiagnosticLog(context)) }
-            FluentBottomSheet(
-                visible = true,
-                onDismiss = { showErrorLogSheet = false },
-                title = "报错与崩溃日志",
-                subtitle = "支持滚动查看、长按选择或一键复制全部日志",
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(280.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.controlFill)
-                            .border(1.dp, colors.controlStroke, RoundedCornerShape(6.dp))
-                            .padding(10.dp),
-                    ) {
-                        SelectionContainer {
-                            FluentText(
-                                text = logText,
-                                style = FluentTheme.typography.badge.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    lineHeight = 16.sp,
-                                ),
-                                color = colors.textPrimary,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
-                                    .horizontalScroll(rememberScrollState()),
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FluentAccentButton(
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("FluentPlayer Diagnostic Log", logText))
-                                Toast.makeText(context, "已复制完整报错日志", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                        ) {
-                            FluentText("复制日志", style = FluentTheme.typography.caption, color = colors.onAccent, maxLines = 1, softWrap = false)
-                        }
-                        FluentStandardButton(
-                            onClick = {
-                                CrashLogStore.clearAllLogs(context)
-                                logText = CrashLogStore.buildFullDiagnosticLog(context)
-                                hasLogs = CrashLogStore.hasAnyLogs(context)
-                                Toast.makeText(context, "已清空日志", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp),
-                        ) {
-                            FluentText("清空日志", style = FluentTheme.typography.caption, color = colors.danger, maxLines = 1, softWrap = false)
-                        }
                     }
                 }
             }

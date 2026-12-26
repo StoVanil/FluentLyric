@@ -4,6 +4,8 @@ import io.github.zennmn.fluentplayer.ui.components.CardRevealOrigin
 import io.github.zennmn.fluentplayer.ui.components.CurveDemoEasing
 import io.github.zennmn.fluentplayer.ui.components.FluentEasing
 import io.github.zennmn.fluentplayer.ui.components.MotionCurvePreset
+import io.github.zennmn.fluentplayer.ui.components.androidNativeDetailTransition
+import io.github.zennmn.fluentplayer.ui.components.androidNativeTabTransition
 import io.github.zennmn.fluentplayer.ui.components.computeCardRevealDelayMs
 import io.github.zennmn.fluentplayer.ui.components.computeCardRevealIntensity
 import io.github.zennmn.fluentplayer.ui.components.computeImmersiveWhitePalette
@@ -137,5 +139,15 @@ class FluentMotionTest {
         assertEquals(20f, slow, 0.01f)
         assertTrue("Mid scroll offset should be between slow and fast (was $mid)", mid > slow && mid < fast)
         assertEquals(156f, fast, 0.01f)
+    }
+
+    @Test
+    fun androidNativeTransitions_constructCleanly() {
+        val tab = androidNativeTabTransition()
+        val detailOpen = androidNativeDetailTransition(opening = true)
+        val detailClose = androidNativeDetailTransition(opening = false)
+        assertTrue(tab.targetContentEnter != tab.initialContentExit)
+        assertTrue(detailOpen.targetContentEnter != detailOpen.initialContentExit)
+        assertTrue(detailClose.targetContentEnter != detailClose.initialContentExit)
     }
 }

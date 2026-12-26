@@ -1,7 +1,13 @@
 package io.github.zennmn.fluentplayer.ui.components
 
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,11 +21,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,6 +41,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -60,6 +70,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import io.github.zennmn.fluentplayer.BuildConfig
@@ -70,6 +83,7 @@ import io.github.zennmn.fluentplayer.core.PlaybackQueueState
 import io.github.zennmn.fluentplayer.core.PlayerActionButton
 import io.github.zennmn.fluentplayer.core.PlayerCustomActions
 import io.github.zennmn.fluentplayer.core.ncm.QrCodeMatrix
+import io.github.zennmn.fluentplayer.core.ncm.isNcmRiskControlError
 import io.github.zennmn.fluentplayer.formatFileSize
 import io.github.zennmn.fluentplayer.formatTime
 import io.github.zennmn.fluentplayer.ui.theme.FluentIcons
@@ -1185,6 +1199,7 @@ fun FluentNcmLoginSheet(
     onSendSmsCode: (phone: String, countryCode: String) -> Unit = { _, _ -> },
     onLoginWithSms: (phone: String, countryCode: String, code: String) -> Unit = { _, _, _ -> },
     onLoginWithPassword: (phone: String, countryCode: String, password: String) -> Unit = { _, _, _ -> },
+    onOpenWebViewLogin: () -> Unit = {},
     onDismiss: () -> Unit,
     onStartQr: () -> Unit,
     onCopyQrUrl: (String) -> Unit,
@@ -1402,6 +1417,7 @@ fun FluentNcmLoginSheet(
                             }
                         }
 
+                        val riskTriggered = isNcmRiskControlError(phoneAuthError)
                         FluentAccentButton(
                             onClick = {
                                 val ct = countryCode.ifBlank { "86" }
@@ -1422,6 +1438,34 @@ fun FluentNcmLoginSheet(
                             )
                         }
 
+                        if (riskTriggered) {
+                            FluentAccentButton(
+                                onClick = onOpenWebViewLogin,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                FluentText(
+                                    text = "官方网页安全登录（过风控验证）",
+                                    style = FluentTheme.typography.bodyStrong,
+                                    color = colors.onAccent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        } else {
+                            FluentStandardButton(
+                                onClick = onOpenWebViewLogin,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                FluentText(
+                                    text = "官方网页安全登录（过风控验证）",
+                                    style = FluentTheme.typography.bodyStrong,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
                         FluentCard(
                             modifier = Modifier.fillMaxWidth(),
                             backgroundColor = colors.cardSecondary,
@@ -1431,9 +1475,9 @@ fun FluentNcmLoginSheet(
                                 FluentText("登录提示", style = FluentTheme.typography.caption, color = colors.textPrimary)
                                 FluentText(
                                     text = if (phoneMethodTab == 0) {
-                                        "与 MeiloX 一致支持国际区号 + 短信验证码登录；若网易云提示环境验证或发送受限，请切换至「二维码」扫码登录。"
+                                        "已升级 EAPI 协议与设备指纹；若网易云仍提示环境风控，请点击「官方网页安全登录」直接完成官方校验并自动提取凭证。"
                                     } else {
-                                        "密码经本地 MD5 摘要后通过 WEAPI 提交，不保存明文；若触发风控校验请改用「短信验证码」或「二维码」。"
+                                        "密码经本地 MD5 摘要后通过 EAPI 提交，不保存明文；若触发风控校验请使用「官方网页安全登录」或「二维码」。"
                                     },
                                     style = FluentTheme.typography.badge,
                                     color = colors.textSecondary,
@@ -1605,4 +1649,154 @@ fun FluentAboutDialog(
             }
         },
     )
+}
+
+/**
+ * Embedded official NetEase Cloud Music WebView login dialog for bypassing SMS/password
+ * risk control (`8821` / `当前登录存在安全风险`). Captures `MUSIC_U` automatically via
+ * `CookieManager` and destroys the `WebView` safely on dispose.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun FluentNcmWebViewLoginDialog(
+    visible: Boolean,
+    forVipSlot: Boolean = false,
+    onDismiss: () -> Unit,
+    onCookieCaptured: (String) -> Unit,
+) {
+    if (!visible) return
+    val colors = FluentTheme.colors
+    var pageTitle by remember { mutableStateOf("网易云官方安全登录") }
+    var statusText by remember { mutableStateOf("请在下方官方页面完成验证登录，成功后将自动读取凭证") }
+    var captured by remember(visible) { mutableStateOf(false) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    fun tryExtractCookie(manual: Boolean = false) {
+        if (captured) return
+        val cm = CookieManager.getInstance()
+        cm.flush()
+        val c1 = cm.getCookie("https://music.163.com").orEmpty()
+        val c2 = cm.getCookie("https://interface.music.163.com").orEmpty()
+        val merged = listOf(c1, c2).filter { it.isNotBlank() }.joinToString("; ")
+        if (merged.contains("MUSIC_U=")) {
+            captured = true
+            statusText = "已检测到登录凭证，正在同步账号…"
+            onCookieCaptured(merged)
+        } else if (manual) {
+            statusText = "暂未检测到 MUSIC_U 凭证，请先在页面中完成登录"
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.let { wv ->
+                wv.stopLoading()
+                wv.destroy()
+            }
+            webViewRef = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.micaBase)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.cardFill)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FluentSubtleIconButton(
+                        onClick = onDismiss,
+                        imageVector = FluentIcons.ChevronLeft,
+                        contentDescription = "返回",
+                        tint = colors.textPrimary,
+                        size = 34.dp,
+                        iconSize = 18.dp,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        FluentText(
+                            text = if (forVipSlot) "VIP 账号官方安全登录" else pageTitle,
+                            style = FluentTheme.typography.bodyStrong,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FluentText(
+                            text = statusText,
+                            style = FluentTheme.typography.badge,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    FluentAccentButton(
+                        onClick = { tryExtractCookie(manual = true) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        FluentText(
+                            text = "提取凭证",
+                            style = FluentTheme.typography.caption,
+                            color = colors.onAccent,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                FluentDivider()
+                AndroidView(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            }
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                ): Boolean {
+                                    val url = request?.url?.toString().orEmpty()
+                                    if (url.startsWith("http://") || url.startsWith("https://")) {
+                                        tryExtractCookie(manual = false)
+                                        return false
+                                    }
+                                    return true
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    view?.title?.takeIf { it.isNotBlank() }?.let { pageTitle = it }
+                                    tryExtractCookie(manual = false)
+                                }
+                            }
+                            loadUrl("https://music.163.com/m/login")
+                            webViewRef = this
+                        }
+                    },
+                )
+            }
+        }
+    }
 }

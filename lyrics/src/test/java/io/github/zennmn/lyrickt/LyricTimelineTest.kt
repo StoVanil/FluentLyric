@@ -533,6 +533,56 @@ class LyricTimelineTest {
         assertEquals(0, snapshot.scrollToIndex)
     }
 
+    @Test
+    fun softLipsL34XbgTailStaysAliveAndExpandedWhileL35Overlaps() {
+        val l34 = LyricLine(
+            begin = 107_677L,
+            end = 112_083L,
+            main = LyricVoice(
+                text = "Fuck up I'm the only one to blame",
+                tokens = listOf(
+                    LyricToken(107_677L, 108_000L, "Fuck"),
+                    LyricToken(108_000L, 109_737L, " up I'm the only one to blame"),
+                ),
+            ),
+            background = LyricVoice(
+                text = "(Only one to blame, only one to blame)",
+                begin = 109_826L,
+                end = 112_083L,
+                tokens = listOf(
+                    LyricToken(109_826L, 110_900L, "(Only one to blame, "),
+                    LyricToken(110_900L, 112_083L, "only one to blame)"),
+                ),
+            ),
+        )
+        val l35 = LyricLine(
+            begin = 109_730L,
+            end = 114_241L,
+            main = LyricVoice(
+                text = "Lips of an angel, mmm",
+                tokens = listOf(
+                    LyricToken(109_730L, 114_241L, "Lips of an angel, mmm"),
+                ),
+            ),
+        )
+        val timeline = LyricTimeline(LyricSong(timing = "Word", lines = listOf(l34, l35)))
+
+        assertEquals(109_737L, timeline.lines[0].mainEnd)
+        assertEquals(112_083L, timeline.lines[0].backgroundEnd)
+        assertEquals(112_083L, timeline.lines[0].activeEnd)
+        assertEquals(109_737L, timeline.lines[0].sweepTailEnd)
+
+        val duringXbg = timeline.sync(110_500L)
+        assertTrue("L34 should remain playing during x-bg at 01:50.5", 0 in duringXbg.playingLineIndices)
+        assertTrue("L34 should remain highlighted during x-bg at 01:50.5", 0 in duringXbg.highlightedLineIndices)
+        assertTrue("L34 x-bg should remain expanded during x-bg at 01:50.5", 0 in duringXbg.expandedBackgroundLineIndices)
+        assertTrue("L35 should also be playing at 01:50.5", 1 in duringXbg.playingLineIndices)
+
+        val lateXbg = timeline.sync(111_900L)
+        assertTrue("L34 should remain in expandedBackgroundLineIndices at 01:51.9", 0 in lateXbg.expandedBackgroundLineIndices)
+        assertTrue("L34 should remain in playingLineIndices at 01:51.9", 0 in lateXbg.playingLineIndices)
+    }
+
     private fun line(begin: Long, end: Long, background: LyricVoice = LyricVoice()): LyricLine =
         LyricLine(begin, end, voice(begin, end), background)
 

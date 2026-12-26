@@ -1662,4 +1662,63 @@ class NativeLyricsViewTest {
             .apply { isAccessible = true }
             .invoke(this, false)
     }
+
+    @Test
+    fun softLipsTrailingXbgStaysExpandedAndBrightWhenOverlapPromotesNextRow() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport()
+            view.setFocusCenter(400f)
+            val l34 = LyricLine(
+                begin = 107_677L,
+                end = 112_083L,
+                main = LyricVoice(
+                    text = "Fuck up I'm the only one to blame",
+                    tokens = listOf(
+                        LyricToken(107_677L, 108_000L, "Fuck"),
+                        LyricToken(108_000L, 109_737L, " up I'm the only one to blame"),
+                    ),
+                ),
+                background = LyricVoice(
+                    text = "(Only one to blame, only one to blame)",
+                    begin = 109_826L,
+                    end = 112_083L,
+                    tokens = listOf(
+                        LyricToken(109_826L, 110_900L, "(Only one to blame, "),
+                        LyricToken(110_900L, 112_083L, "only one to blame)"),
+                    ),
+                ),
+            )
+            val l35 = LyricLine(
+                begin = 109_730L,
+                end = 114_241L,
+                main = LyricVoice(
+                    text = "Lips of an angel, mmm",
+                    tokens = listOf(LyricToken(109_730L, 114_241L, "Lips of an angel, mmm")),
+                ),
+            )
+            val song = LyricSong(timing = "Word", lines = listOf(l34, l35))
+            view.setSong(song, positionMs = 108_500L, playing = false)
+            view.layoutForTest()
+            assertEquals(0, view.focusedAdapterPositionForTest())
+
+            val visibleBottom = view.row(1).bottom - 1
+            view.setBottomObstruction((view.height - visibleBottom).toFloat())
+            view.syncPlayback(110_500L, playing = false)
+            view.runSingleFrameForTest()
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+
+            assertEquals(1, view.focusedAdapterPositionForTest())
+            val l34Row = view.row(0)
+            assertTrue(
+                "L34 x-bg must stay expanded during trailing x-bg window",
+                l34Row.contentDescription.contains("Only one to blame"),
+            )
+            assertEquals("L34 must stay unblurred while trailing x-bg sings", 0, view.blurRadiusTenthsAt(0))
+            val backingHighlighted = l34Row.javaClass.getDeclaredField("backingHighlighted")
+                .apply { isAccessible = true }
+                .getBoolean(l34Row)
+            assertTrue("L34 backingHighlighted must stay true during trailing x-bg sweep", backingHighlighted)
+        }
+    }
 }

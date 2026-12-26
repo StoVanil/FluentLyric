@@ -634,6 +634,7 @@ internal class LyricInkView(
         deferBackingSlide: Boolean = false,
         backingSpring: LyricSpring.Parameters = LyricSpring.background,
         inActiveRange: Boolean = false,
+        backingEmphasized: Boolean = emphasized,
     ) {
         // A tail can hold an already highlighted line through its last word.
         // Receiving it after the line began to retire must not trigger another entrance.
@@ -648,8 +649,8 @@ internal class LyricInkView(
         val target = if (isStatic || mainRenderActive || !playing) 1f else LyricMotion.normalScale
         val backingTarget = if (isStatic || backingActive || !playing) 1f else .75f
         val mainInkChanged = mainInk.set(mainRenderActive, now, shouldSnap)
-        val highlightBacking = backingActive && emphasized
-        val backingInkChanged = backingInk.set(backingActive && (emphasized || inActiveRange), now, shouldSnap)
+        val highlightBacking = backingActive && (emphasized || backingEmphasized || (mainTail && backingHighlighted))
+        val backingInkChanged = backingInk.set(highlightBacking || (backingActive && inActiveRange), now, shouldSnap)
         if (shouldSnap || highlightBacking != backingHighlighted) {
             backingRetirement = if (!shouldSnap && !highlightBacking) WordRetirement(position, now) else null
         }

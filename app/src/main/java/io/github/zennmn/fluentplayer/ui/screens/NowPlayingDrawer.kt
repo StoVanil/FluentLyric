@@ -123,6 +123,8 @@ import io.github.zennmn.fluentplayer.ui.components.BlurPipeline
 import io.github.zennmn.fluentplayer.ui.components.CoverArtworkBloom
 import io.github.zennmn.fluentplayer.ui.components.CoverSwipeCarousel
 import io.github.zennmn.fluentplayer.ui.components.FadingMarqueeText
+import io.github.zennmn.fluentplayer.ui.components.FullCardTrackSwipeCarousel
+import io.github.zennmn.fluentplayer.ui.components.SwipeCardSnapshot
 import io.github.zennmn.fluentplayer.ui.components.FluentAccentButton
 import io.github.zennmn.fluentplayer.ui.components.FluentAcrylicSurface
 import io.github.zennmn.fluentplayer.ui.components.FluentBlurSourceBox
@@ -647,10 +649,10 @@ fun NowPlayingDrawer(
                     blurTarget = miniBlurTarget,
                     blurRadius = 28.dp,
                     shape = shellShape,
-                    borderColor = miniBorderColor.copy(alpha = (1f - sheetFrame.backgroundAlpha).coerceIn(0f, 1f)),
+                    borderColor = miniBorderColor.copy(alpha = sheetFrame.miniContentAlpha),
                     borderWidth = 1.dp,
                     ambientColor = state.artworkSeedColor ?: FluentTheme.colors.accent,
-                    showTopHighlight = true,
+                    showTopHighlight = sheetFrame.miniContentAlpha > 0.05f,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (sheetFrame.miniContentAlpha > 0.01f) {
@@ -1221,8 +1223,123 @@ fun NowPlayingDrawer(
                             )
                         }
 
-                        // Layer B: Lyrics mini header card backdrop (fades in behind shared thumbnail & title)
-                        if (tabMorphClamped > 0.01f && chromeAlpha > 0.01f) {
+                        val useLyricsHeaderCarousel = activeTab == 1 && tabMorphClamped > 0.96f && !hideMorphArtwork && chromeAlpha > 0.96f
+                        val prevQueueIdx = state.queue.peekPreviousIndex()
+                        val nextQueueIdx = state.queue.peekNextIndex(autoAdvance = false)
+                        val prevHeaderTrack = state.queue.items.getOrNull(prevQueueIdx)
+                        val nextHeaderTrack = state.queue.items.getOrNull(nextQueueIdx)
+
+                        // Layer B: Lyrics mini header card (full-card 3-panel swipe carousel when settled; backdrop when morphing)
+                        if (useLyricsHeaderCarousel && currentTrack != null) {
+                            val currentSnap = SwipeCardSnapshot(
+                                trackId = currentTrack.id,
+                                title = currentTrack.displayTitle,
+                                artist = currentTrack.displayArtist,
+                                artwork = artwork,
+                            )
+                            val prevSnap = prevHeaderTrack?.takeIf { state.queue.items.size > 1 }?.let {
+                                SwipeCardSnapshot(
+                                    trackId = it.id,
+                                    title = it.displayTitle,
+                                    artist = it.displayArtist,
+                                    artwork = state.prevArtworkBitmap,
+                                )
+                            }
+                            val nextSnap = nextHeaderTrack?.takeIf { state.queue.items.size > 1 }?.let {
+                                SwipeCardSnapshot(
+                                    trackId = it.id,
+                                    title = it.displayTitle,
+                                    artist = it.displayArtist,
+                                    artwork = state.nextArtworkBitmap,
+                                )
+                            }
+                            FullCardTrackSwipeCarousel(
+                                current = currentSnap,
+                                prev = prevSnap,
+                                next = nextSnap,
+                                canSkip = state.queue.items.size > 1,
+                                onSwipeNext = { viewModel.skipNext() },
+                                onSwipePrevious = { viewModel.skipPrevious() },
+                                swipeBlurEnabled = state.coverSwipeBlurEnabled,
+                                onVerticalDragDown = onPullDrag,
+                                onVerticalRelease = onPullRelease,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .padding(top = topReserveDp)
+                                    .onSizeChanged { miniHeaderHeightPx = it.height }
+                                    .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 0.dp),
+                            ) { snap, isCenter, _ ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(58.dp)
+                                        .clip(RoundedCornerShape(FluentTheme.shapes.cardRadius))
+                                        .background(if (isAppleImmersive) Color.Transparent else Color(0x9E20242C))
+                                        .then(
+                                            if (!isAppleImmersive) Modifier.border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(FluentTheme.shapes.cardRadius))
+                                            else Modifier,
+                                        )
+                                        .clickable(enabled = isCenter) { onChangeTab(0) }
+                                        .padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color.White.copy(alpha = 0.14f))
+                                            .border(0.65.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(6.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (snap.artwork != null) {
+                                            Image(
+                                                bitmap = snap.artwork.asImageBitmap(),
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            FluentIcon(
+                                                imageVector = FluentIcons.MusicNote,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(19.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        FadingMarqueeText(
+                                            text = snap.title,
+                                            style = FluentTheme.typography.title.copy(fontSize = 15.sp),
+                                            color = Color.White,
+                                        )
+                                        FluentText(
+                                            text = snap.artist,
+                                            style = FluentTheme.typography.caption.copy(fontSize = 12.sp),
+                                            color = Color.White.copy(alpha = 0.78f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (isCenter) {
+                                        TitleRightActionButtons(
+                                            actions = titleRightActions,
+                                            state = state,
+                                            pureMode = pureMode,
+                                            whitePalette = whitePalette,
+                                            accentLightColor = playerAccentLight,
+                                            compact = true,
+                                            onAction = dispatchAction,
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (tabMorphClamped > 0.01f && chromeAlpha > 0.01f) {
                             TrackSwipeContainer(
                                 trackKey = currentTrack?.id ?: "",
                                 onSwipeNext = { viewModel.skipNext() },
@@ -1255,7 +1372,7 @@ fun NowPlayingDrawer(
                         }
 
                         // Layer C: SINGLE shared Track Metadata + Actions morphing from below-cover to inside Lyrics Header
-                        val metaAlpha = (if (hideMorphArtwork && miniTitleRect != null) 0f else 1f) * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
+                        val metaAlpha = if (useLyricsHeaderCarousel) 0f else (if (hideMorphArtwork && miniTitleRect != null) 0f else 1f) * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
                         if (metaAlpha > 0.01f) {
                             val metaWidthDp = with(density) { metaWidthPx.toDp() }
                             val titleSizeSp = titleSizeSpFloat.sp
@@ -1293,15 +1410,12 @@ fun NowPlayingDrawer(
                         }
 
                         // Layer D: SINGLE shared artwork morphing seamlessly between centered Cover & top-left 42dp slot
-                        val coverAlpha = (if (hideMorphArtwork) 0f else 1f) * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
+                        val coverAlpha = if (useLyricsHeaderCarousel) 0f else (if (hideMorphArtwork) 0f else 1f) * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
                         if (activeTab == 0 && tabMorphClamped < 0.04f) {
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(albumRect.left.roundToInt(), albumRect.top.roundToInt()) }
                                     .size(bigCoverSize)
-                                    .onGloballyPositioned { coords ->
-                                        updateCoverRect(coords.boundsInRoot(), 12f)
-                                    }
                                     .graphicsLayer { alpha = if (hideMorphArtwork) 0f else 1f },
                                 contentAlignment = Alignment.Center,
                             ) {
@@ -1327,57 +1441,69 @@ fun NowPlayingDrawer(
                                     swipeBlurEnabled = state.coverSwipeBlurEnabled,
                                 )
                             }
-                        } else if (coverAlpha > 0.01f || hideMorphArtwork) {
+                        } else if (!useLyricsHeaderCarousel && (coverAlpha > 0.01f || hideMorphArtwork)) {
                             val corner = currentCoverRect.cornerDp.dp
                             val scaleFactor = 1f - (1f - artScale) * (1f - tabMorphClamped)
+                            val coverW = with(density) { currentCoverRect.width.toDp() }
+                            val coverH = with(density) { currentCoverRect.height.toDp() }
+                            val morphBloomAlpha = (1f - tabMorphClamped * 1.35f).coerceIn(0f, 1f) * coverAlpha
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(currentCoverRect.left.roundToInt(), currentCoverRect.top.roundToInt()) }
-                                    .size(
-                                        width = with(density) { currentCoverRect.width.toDp() },
-                                        height = with(density) { currentCoverRect.height.toDp() },
-                                    )
-                                    .onGloballyPositioned { coords ->
-                                        updateCoverRect(coords.boundsInRoot(), currentCoverRect.cornerDp)
-                                    }
+                                    .size(width = coverW, height = coverH)
                                     .graphicsLayer {
-                                        alpha = coverAlpha
                                         scaleX = scaleFactor
                                         scaleY = scaleFactor
                                         translationY = -topShiftPx * (1f - chromeAlpha) * tabMorphClamped
-                                    }
-                                    .shadow(
-                                        elevation = (14f * (1f - tabMorphClamped)).dp,
-                                        shape = RoundedCornerShape(corner),
-                                        ambientColor = seed.copy(alpha = 0.45f),
-                                        spotColor = seed.copy(alpha = 0.45f),
-                                    )
-                                    .clip(RoundedCornerShape(corner))
-                                    .background(Color.White.copy(alpha = 0.14f))
-                                    .border(
-                                        width = (1f - 0.35f * tabMorphClamped).dp,
-                                        color = Color.White.copy(alpha = 0.22f - 0.10f * tabMorphClamped),
-                                        shape = RoundedCornerShape(corner),
-                                    )
-                                    .clickable(enabled = !pureMode || chromeAlpha > 0.1f) {
-                                        onChangeTab(if (activeTab == 0) 1 else 0)
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (artwork != null) {
-                                    Image(
-                                        bitmap = artwork.asImageBitmap(),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
+                                if (morphBloomAlpha > 0.01f) {
+                                    CoverArtworkBloom(
+                                        bitmap = artwork,
+                                        seedColor = seed,
+                                        coverSize = minOf(coverW, coverH),
+                                        bloomAlpha = morphBloomAlpha,
+                                        haloPadding = 84.dp * (1f - tabMorphClamped),
                                     )
-                                } else {
-                                    FluentIcon(
-                                        imageVector = FluentIcons.MusicNote,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size((42f - 23f * tabMorphClamped).dp),
-                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { alpha = coverAlpha }
+                                        .shadow(
+                                            elevation = (14f * (1f - tabMorphClamped)).dp,
+                                            shape = RoundedCornerShape(corner),
+                                            ambientColor = seed.copy(alpha = 0.45f),
+                                            spotColor = seed.copy(alpha = 0.45f),
+                                        )
+                                        .clip(RoundedCornerShape(corner))
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .border(
+                                            width = (1f - 0.35f * tabMorphClamped).dp,
+                                            color = Color.White.copy(alpha = 0.22f - 0.10f * tabMorphClamped),
+                                            shape = RoundedCornerShape(corner),
+                                        )
+                                        .clickable(enabled = !pureMode || chromeAlpha > 0.1f) {
+                                            onChangeTab(if (activeTab == 0) 1 else 0)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (artwork != null) {
+                                        Image(
+                                            bitmap = artwork.asImageBitmap(),
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        FluentIcon(
+                                            imageVector = FluentIcons.MusicNote,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size((42f - 23f * tabMorphClamped).dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1599,20 +1725,26 @@ fun NowPlayingDrawer(
                     currentContainerTop = sheetFrame.container.top,
                     progress = expandProgress,
                 )
-                val tSp = (14f + (activeTitleSp - 14f) * expandProgress).sp
-                val aSp = (12f + (activeArtistSp - 12f) * expandProgress).sp
+                val safeTargetTitleSp = activeTitleSp.coerceAtLeast(14f)
+                val safeTargetArtistSp = activeArtistSp.coerceAtLeast(12f)
+                val titleScale = ((14f + (safeTargetTitleSp - 14f) * expandProgress) / safeTargetTitleSp).coerceAtLeast(0.4f)
                 val tColor = lerp(miniTitleColor, Color.White, expandProgress.coerceIn(0f, 1f))
                 val aColor = lerp(miniSubtitleColor, Color.White.copy(alpha = 0.78f), expandProgress.coerceIn(0f, 1f))
                 val sourceSuffixAlpha = meiloXMiniContentAlpha(expandProgress)
                 Column(
                     modifier = Modifier
                         .offset { IntOffset(flyingTitle.left.roundToInt(), flyingTitle.top.roundToInt()) }
-                        .width(with(density) { flyingTitle.width.toDp() }),
+                        .width(with(density) { targetTitle.width.toDp() })
+                        .graphicsLayer {
+                            scaleX = titleScale
+                            scaleY = titleScale
+                            transformOrigin = TransformOrigin(0f, 0f)
+                        },
                     verticalArrangement = Arrangement.spacedBy((1f + expandProgress).dp),
                 ) {
                     FluentText(
                         text = currentTrack.displayTitle,
-                        style = FluentTheme.typography.bodyStrong.copy(fontSize = tSp),
+                        style = FluentTheme.typography.bodyStrong.copy(fontSize = safeTargetTitleSp.sp),
                         color = tColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1620,7 +1752,7 @@ fun NowPlayingDrawer(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         FluentText(
                             text = currentTrack.displayArtist,
-                            style = FluentTheme.typography.caption.copy(fontSize = aSp),
+                            style = FluentTheme.typography.caption.copy(fontSize = safeTargetArtistSp.sp),
                             color = aColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1629,7 +1761,7 @@ fun NowPlayingDrawer(
                         if (sourceSuffixAlpha > 0.02f && state.lyricSourceLabel.isNotBlank()) {
                             FluentText(
                                 text = " · ${state.lyricSourceLabel}",
-                                style = FluentTheme.typography.caption.copy(fontSize = aSp),
+                                style = FluentTheme.typography.caption.copy(fontSize = safeTargetArtistSp.sp),
                                 color = aColor.copy(alpha = aColor.alpha * sourceSuffixAlpha),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -2360,7 +2492,12 @@ private fun TabletControlsPane(
                     modifier = Modifier
                         .size(coverSize)
                         .onGloballyPositioned { coords ->
-                            onCoverBoundsChanged?.invoke(coords.boundsInRoot(), 12f)
+                            val r = coords.boundsInRoot()
+                            val cx = (r.left + r.right) * 0.5f
+                            val cy = (r.top + r.bottom) * 0.5f
+                            val hw = r.width * 0.5f * artScale
+                            val hh = r.height * 0.5f * artScale
+                            onCoverBoundsChanged?.invoke(Rect(cx - hw, cy - hh, cx + hw, cy + hh), 12f)
                         }
                         .graphicsLayer {
                             alpha = if (hideCoverForMorph) 0f else 1f
@@ -2476,7 +2613,12 @@ private fun PhoneLandscapeControlsPane(
                     modifier = Modifier
                         .size(92.dp)
                         .onGloballyPositioned { coords ->
-                            onCoverBoundsChanged?.invoke(coords.boundsInRoot(), 10f)
+                            val r = coords.boundsInRoot()
+                            val cx = (r.left + r.right) * 0.5f
+                            val cy = (r.top + r.bottom) * 0.5f
+                            val hw = r.width * 0.5f * artScale
+                            val hh = r.height * 0.5f * artScale
+                            onCoverBoundsChanged?.invoke(Rect(cx - hw, cy - hh, cx + hw, cy + hh), 10f)
                         }
                         .graphicsLayer {
                             alpha = if (hideCoverForMorph) 0f else 1f

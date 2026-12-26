@@ -28,9 +28,19 @@ object AesGcmCookieCipher {
 
     fun encrypt(plainText: String, key: SecretKey, random: SecureRandom = SecureRandom()): String {
         if (plainText.isEmpty()) return ""
-        val iv = ByteArray(IV_LENGTH_BYTES).also { random.nextBytes(it) }
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_LENGTH_BITS, iv))
+        // AndroidKeyStore keys created with setRandomizedEncryptionRequired(true) reject
+        // caller-provided IVs; let the provider generate the IV unless running on a JVM key
+        // that returns an empty IV.
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val generatedIv = cipher.iv
+        val iv = if (generatedIv != null && generatedIv.isNotEmpty()) {
+            generatedIv
+        } else {
+            ByteArray(IV_LENGTH_BYTES).also { random.nextBytes(it) }.also { fallbackIv ->
+                cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_LENGTH_BITS, fallbackIv))
+            }
+        }
         val cipherBytes = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
         val combined = ByteArray(iv.size + cipherBytes.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
