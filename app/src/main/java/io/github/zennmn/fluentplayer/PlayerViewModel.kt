@@ -98,6 +98,9 @@ import io.github.zennmn.fluentplayer.core.LocalMediaScanner
 import io.github.zennmn.fluentplayer.core.LyricDocumentLoader
 import io.github.zennmn.fluentplayer.core.NeteaseDeepLink
 import io.github.zennmn.fluentplayer.core.parseNeteaseDeepLink
+import io.github.zennmn.fluentplayer.core.SavedPlaybackSnapshot
+import io.github.zennmn.fluentplayer.ui.components.PlaybackProgress
+import java.util.concurrent.atomic.AtomicBoolean
 import io.github.zennmn.fluentplayer.core.source.MusicSourceRegistry
 import io.github.zennmn.fluentplayer.core.source.NeteaseSource
 import io.github.zennmn.fluentplayer.core.source.SandboxedScriptRunner
@@ -318,13 +321,32 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val downloadStore = DownloadManagerStore(application)
     private val lyricRepo = OnlineLyricRepository(application, ncmClient)
     private val prefs = application.getSharedPreferences("fluent_player_prefs", Context.MODE_PRIVATE)
-    private val artworkCache = object : LruCache<String, Bitmap>(24 * 1024 * 1024) {
+    private val artworkCache = object : LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 24L).toInt().coerceIn(6 * 1024 * 1024, 12 * 1024 * 1024),
+    ) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+    }
+
+    private val _playbackProgress = MutableStateFlow(PlaybackProgress())
+    val playbackProgress: StateFlow<PlaybackProgress> = _playbackProgress.asStateFlow()
+    private val progressPersistInFlight = AtomicBoolean(false)
+    private val statsPersistInFlight = AtomicBoolean(false)
+
+    private fun emitProgress(positionMs: Long, durationMs: Long = _playbackProgress.value.durationMs) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeDur = durationMs.coerceAtLeast(0L)
+        val prev = _playbackProgress.value
+        if (prev.positionMs != safePos || prev.durationMs != safeDur) {
+            _playbackProgress.value = PlaybackProgress(safePos, safeDur)
+        }
+        if (safeDur != _uiState.value.durationMs) {
+            _uiState.update { it.copy(durationMs = safeDur) }
+        }
     }
 
     private val _uiState = MutableStateFlow(
         PlayerUiState(
-            onlineLyricCacheCount = lyricRepo.cacheCount(),
+            onlineLyricCacheCount = 0,
             acrylicEnabled = prefs.getBoolean("acrylic_enabled", true),
             coverSwipeBlurEnabled = prefs.getBoolean("cover_swipe_blur_enabled", true),
             miuixFlowBackgroundEnabled = prefs.getBoolean("miuix_flow_bg_enabled", true),
@@ -361,9 +383,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 it.name == prefs.getString("hero_banner_mode", HeroBannerMode.DEFAULT_RIBBON.name)
             } ?: HeroBannerMode.DEFAULT_RIBBON,
             heroCustomImagePath = prefs.getString("hero_custom_image_path", null)?.takeIf { it.isNotBlank() },
-            heroCustomBitmap = prefs.getString("hero_custom_image_path", null)
-                ?.takeIf { it.isNotBlank() && java.io.File(it).exists() }
-                ?.let { path -> runCatching { BitmapFactory.decodeFile(path) }.getOrNull() },
+            heroCustomBitmap = null,
             heroDefaultCollapsed = prefs.getBoolean("hero_default_collapsed", false),
             blurPipeline = BlurPipeline.fromId(prefs.getString("blur_pipeline", BlurPipeline.RENDER_EFFECT.id)),
             audioOutputPipeline = AudioOutputPipeline.fromId(prefs.getString("audio_output_pipeline", AudioOutputPipeline.AUDIO_TRACK.id)),
@@ -415,9 +435,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             bottomActions = PlayerCustomActions.normalizeBottomActions(
                 PlayerCustomActions.deserializeActions(prefs.getString("bottom_actions", null)),
             ),
-            listeningStats = listeningStatsStore.loadSnapshot(),
-            downloadedSongs = downloadStore.loadCompleted(),
-            storageUsage = downloadStore.computeStorageUsage(lyricRepo.cacheDirectory(), lyricRepo.cacheCount()),
+            listeningStats = ListeningStatsSnapshot(),
+            downloadedSongs = emptyList(),
+            storageUsage = StorageUsageSummary(),
             sharedVipMode = ncmClient.sharedVipMode,
             localFavorites = localAccountStore.loadFavorites(),
             localHistory = localAccountStore.loadHistory(),
@@ -647,25 +667,6 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         player.addListener(playerListener)
 
         startTicker()
-        val persistedLocalLib = localLibraryStore.load()
-        val savedForMerge = if (_uiState.value.rememberPlaybackProgress) playbackStateStore.load() else null
-        val recoveredFromQueue = savedForMerge?.toQueueState()?.items
-            ?.filter { !it.isDemo && it.ncmSongId == null && it.uriString.isNotBlank() }
-            .orEmpty()
-        val mergedLocalLib = run {
-            val seen = HashSet<String>()
-            buildList {
-                for (t in persistedLocalLib) if (seen.add(t.uriString)) add(t)
-                for (t in recoveredFromQueue) if (seen.add(t.uriString)) add(t)
-            }
-        }
-        if (mergedLocalLib.isNotEmpty()) {
-            _uiState.update { it.copy(localLibrary = mergedLocalLib) }
-            PlaybackSessionHost.syncedLocalLibrary = mergedLocalLib
-            if (mergedLocalLib.size > persistedLocalLib.size) {
-                viewModelScope.launch(Dispatchers.IO) { localLibraryStore.save(mergedLocalLib) }
-            }
-        }
         if (PlaybackSessionHost.hasActiveQueueSnapshot()) {
             val restoredQueue = PlaybackSessionHost.syncedQueue
             val restoredSpeed = PlaybackSessionHost.syncedPlaybackSpeed
@@ -673,12 +674,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET }
                 ?: restoredQueue.currentTrack?.metadata?.durationMs
                 ?: 0L
+            val curPos = player.currentPosition.coerceAtLeast(0L)
+            emitProgress(curPos, dur)
             _uiState.update {
                 it.copy(
                     queue = restoredQueue,
                     playbackSpeed = restoredSpeed,
                     isPlaying = player.isPlaying,
-                    positionMs = player.currentPosition.coerceAtLeast(0L),
+                    positionMs = curPos,
                     durationMs = dur,
                 )
             }
@@ -687,25 +690,87 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 else refreshTrackMetadataAndLyrics(active)
             }
             syncHostSnapshot()
-        } else {
-            val saved = if (_uiState.value.rememberPlaybackProgress) playbackStateStore.load() else null
-            if (saved != null) {
-                val restoredQueue = saved.toQueueState()
-                pendingRestorePositionMs = saved.positionMs.takeIf { it > 1_000L }
-                _uiState.update {
-                    it.copy(
-                        queue = restoredQueue,
-                        positionMs = saved.positionMs,
-                        durationMs = saved.durationMs,
-                        playbackSpeed = saved.playbackSpeed,
-                        isPlaying = false,
-                    )
-                }
-                playCurrentTrack(autoPlay = false)
-            } else {
-                loadDemoTrack(autoPlay = false)
-            }
         }
+
+        // Move cold-start disk I/O off the main thread and read last_playback_state.json only once.
+        val hasActiveSession = PlaybackSessionHost.hasActiveQueueSnapshot()
+        val shouldRestorePlayback = _uiState.value.rememberPlaybackProgress
+        val heroPath = _uiState.value.heroCustomImagePath
+        viewModelScope.launch {
+            val bootData = withContext(Dispatchers.IO) {
+                val persistedLocalLib = localLibraryStore.load()
+                val savedSnapshot = if (shouldRestorePlayback) playbackStateStore.load() else null
+                val heroBmp = heroPath
+                    ?.takeIf { it.isNotBlank() && java.io.File(it).exists() }
+                    ?.let { path -> runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
+                listeningStatsStore.ensureLoadedFromDisk()
+                val statsSnap = listeningStatsStore.loadSnapshot()
+                val downloads = downloadStore.loadCompleted()
+                val lyricCacheCount = lyricRepo.cacheCount()
+                BootRestorePayload(
+                    persistedLocalLib = persistedLocalLib,
+                    savedSnapshot = savedSnapshot,
+                    heroBitmap = heroBmp,
+                    listeningStats = statsSnap,
+                    downloadedSongs = downloads,
+                    lyricCacheCount = lyricCacheCount,
+                )
+            }
+
+            val recoveredFromQueue = bootData.savedSnapshot?.toQueueState()?.items
+                ?.filter { !it.isDemo && it.ncmSongId == null && it.uriString.isNotBlank() }
+                .orEmpty()
+            val mergedLocalLib = run {
+                val seen = HashSet<String>()
+                buildList {
+                    for (t in bootData.persistedLocalLib) if (seen.add(t.uriString)) add(t)
+                    for (t in recoveredFromQueue) if (seen.add(t.uriString)) add(t)
+                }
+            }
+            if (mergedLocalLib.isNotEmpty()) {
+                PlaybackSessionHost.syncedLocalLibrary = mergedLocalLib
+                if (mergedLocalLib.size > bootData.persistedLocalLib.size) {
+                    launch(Dispatchers.IO) { localLibraryStore.save(mergedLocalLib) }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    localLibrary = if (mergedLocalLib.isNotEmpty()) mergedLocalLib else it.localLibrary,
+                    heroCustomBitmap = bootData.heroBitmap ?: it.heroCustomBitmap,
+                    listeningStats = bootData.listeningStats,
+                    downloadedSongs = bootData.downloadedSongs,
+                    onlineLyricCacheCount = bootData.lyricCacheCount,
+                )
+            }
+
+            if (!hasActiveSession) {
+                val saved = bootData.savedSnapshot
+                if (saved != null) {
+                    val restoredQueue = saved.toQueueState()
+                    pendingRestorePositionMs = saved.positionMs.takeIf { it > 1_000L }
+                    emitProgress(saved.positionMs, saved.durationMs)
+                    _uiState.update {
+                        it.copy(
+                            queue = restoredQueue,
+                            positionMs = saved.positionMs,
+                            durationMs = saved.durationMs,
+                            playbackSpeed = saved.playbackSpeed,
+                            isPlaying = false,
+                        )
+                    }
+                    playCurrentTrack(autoPlay = false)
+                } else {
+                    loadDemoTrack(autoPlay = false)
+                }
+            }
+
+            delay(2_500L)
+            val usage = withContext(Dispatchers.IO) {
+                downloadStore.computeStorageUsage(lyricRepo.cacheDirectory(), lyricRepo.cacheCount())
+            }
+            _uiState.update { it.copy(storageUsage = usage) }
+        }
+
         refreshNcmSession()
         if (_uiState.value.appUpdate.autoCheckOnStartup) {
             viewModelScope.launch {
@@ -1186,8 +1251,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun previewSeek(targetMs: Long) {
         isDraggingSeek = true
-        _uiState.update { it.copy(positionMs = targetMs.coerceAtLeast(0L)) }
-        lyricsView?.previewSeek(targetMs.coerceAtLeast(0L))
+        val safeTarget = targetMs.coerceAtLeast(0L)
+        emitProgress(safeTarget)
+        lyricsView?.previewSeek(safeTarget)
     }
 
     fun seekTo(targetMs: Long) {
@@ -1197,6 +1263,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val clamped = safeTarget.coerceAtMost(dur)
         pendingSeekTargetMs = clamped
         player.seekTo(clamped)
+        emitProgress(clamped, if (dur != Long.MAX_VALUE) dur else _playbackProgress.value.durationMs)
         _uiState.update { it.copy(positionMs = clamped) }
         lyricsView?.confirmSeek(clamped, player.isPlaying, requestedPositionMs = clamped)
     }
@@ -1529,15 +1596,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val st = _uiState.value
         if (!st.rememberPlaybackProgress || st.incognitoMode) return
         if (st.queue.items.isEmpty() || st.queue.currentTrack == null) return
-        val pos = player.currentPosition.takeIf { it > 0L } ?: st.positionMs
-        val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: st.durationMs
-        playbackStateStore.save(
-            queue = st.queue,
-            positionMs = pos,
-            durationMs = dur,
-            playbackSpeed = st.playbackSpeed,
-        )
+        val pos = player.currentPosition.takeIf { it > 0L } ?: _playbackProgress.value.positionMs
+        val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _playbackProgress.value.durationMs
+        val queueSnap = st.queue
+        val speedSnap = st.playbackSpeed
         lastProgressPersistMs = System.currentTimeMillis()
+        if (!progressPersistInFlight.compareAndSet(false, true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                playbackStateStore.save(
+                    queue = queueSnap,
+                    positionMs = pos,
+                    durationMs = dur,
+                    playbackSpeed = speedSnap,
+                )
+            } finally {
+                progressPersistInFlight.set(false)
+            }
+        }
     }
 
     fun updateViperConfig(transform: (ViperDspConfig) -> ViperDspConfig) {
@@ -4387,19 +4463,26 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val activeTrack = _uiState.value.queue.currentTrack
                 if (player.isPlaying && activeTrack != null && !_uiState.value.incognitoMode && elapsedWall > 0L) {
                     listeningStatsStore.recordListenTick(activeTrack, elapsedWall)
-                    if (now - lastStatsPersistMs >= 8_000L) {
+                    if (now - lastStatsPersistMs >= 8_000L && statsPersistInFlight.compareAndSet(false, true)) {
                         lastStatsPersistMs = now
-                        listeningStatsStore.persist()
-                        _uiState.update { it.copy(listeningStats = listeningStatsStore.loadSnapshot()) }
+                        viewModelScope.launch {
+                            val snap = try {
+                                withContext(Dispatchers.IO) {
+                                    listeningStatsStore.persist()
+                                    listeningStatsStore.loadSnapshot()
+                                }
+                            } finally {
+                                statsPersistInFlight.set(false)
+                            }
+                            _uiState.update { it.copy(listeningStats = snap) }
+                        }
                     }
                 }
 
                 if (!isDraggingSeek) {
                     val pos = player.currentPosition.coerceAtLeast(0L)
-                    val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _uiState.value.durationMs
-                    if (pos != _uiState.value.positionMs || dur != _uiState.value.durationMs) {
-                        _uiState.update { it.copy(positionMs = pos, durationMs = dur) }
-                    }
+                    val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _playbackProgress.value.durationMs
+                    emitProgress(pos, dur)
                     if (player.isPlaying && dur > 0L && (dur - pos) in 1L..35_000L) {
                         prefetchNextTrackIfNeeded()
                     }
@@ -4781,6 +4864,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
     }
 }
+
+private data class BootRestorePayload(
+    val persistedLocalLib: List<TrackItem>,
+    val savedSnapshot: SavedPlaybackSnapshot?,
+    val heroBitmap: Bitmap?,
+    val listeningStats: ListeningStatsSnapshot,
+    val downloadedSongs: List<DownloadedSongRecord>,
+    val lyricCacheCount: Int,
+)
 
 fun formatTime(ms: Long): String {
     val totalSec = ms.coerceAtLeast(0L) / 1000L

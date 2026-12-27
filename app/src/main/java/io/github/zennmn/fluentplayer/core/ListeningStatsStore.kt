@@ -14,6 +14,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -55,10 +56,28 @@ data class ListeningStatsSnapshot(
 class ListeningStatsAggregator {
     private val trackMap = LinkedHashMap<String, TrackListenStat>()
     private val dailyMap = LinkedHashMap<String, DailyListenStat>()
+    private var cachedDayStartMs: Long = Long.MIN_VALUE
+    private var cachedDayEndMs: Long = Long.MIN_VALUE
+    private var cachedDayKey: String = ""
 
-    private fun todayKey(nowMs: Long): String {
-        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        return fmt.format(Date(nowMs))
+    internal fun todayKey(nowMs: Long): String {
+        if (nowMs in cachedDayStartMs until cachedDayEndMs && cachedDayKey.isNotEmpty()) {
+            return cachedDayKey
+        }
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = nowMs
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val start = cal.timeInMillis
+        cal.add(Calendar.DAY_OF_YEAR, 1)
+        val end = cal.timeInMillis
+        val key = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(start))
+        cachedDayStartMs = start
+        cachedDayEndMs = end
+        cachedDayKey = key
+        return key
     }
 
     private fun trackKey(track: TrackItem): String =
@@ -239,8 +258,13 @@ class ListeningStatsAggregator {
 class ListeningStatsStore(context: Context) {
     private val file = File(context.filesDir, "listening_stats.json")
     private val aggregator = ListeningStatsAggregator()
+    @Volatile
+    private var diskLoaded = false
 
-    init {
+    @Synchronized
+    fun ensureLoadedFromDisk() {
+        if (diskLoaded) return
+        diskLoaded = true
         runCatching {
             if (file.exists()) {
                 aggregator.loadFromJsonString(file.readText(Charsets.UTF_8))
@@ -250,24 +274,33 @@ class ListeningStatsStore(context: Context) {
 
     @Synchronized
     fun recordTrackPlayStart(track: TrackItem) {
+        ensureLoadedFromDisk()
         aggregator.recordTrackPlayStart(track)
         saveInternal()
     }
 
     @Synchronized
     fun recordListenTick(track: TrackItem, deltaMs: Long, persistNow: Boolean = false) {
+        ensureLoadedFromDisk()
         aggregator.recordListenTick(track, deltaMs)
         if (persistNow) saveInternal()
     }
 
     @Synchronized
-    fun persist() = saveInternal()
+    fun persist() {
+        if (!diskLoaded) return
+        saveInternal()
+    }
 
     @Synchronized
-    fun loadSnapshot(): ListeningStatsSnapshot = aggregator.snapshot()
+    fun loadSnapshot(): ListeningStatsSnapshot {
+        ensureLoadedFromDisk()
+        return aggregator.snapshot()
+    }
 
     @Synchronized
     fun clearStats() {
+        diskLoaded = true
         aggregator.clear()
         runCatching { if (file.exists()) file.delete() }
     }
@@ -276,8 +309,10 @@ class ListeningStatsStore(context: Context) {
         runCatching {
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(aggregator.toJsonString(), Charsets.UTF_8)
-            if (file.exists()) file.delete()
-            tmp.renameTo(file)
+            if (!tmp.renameTo(file)) {
+                file.writeText(aggregator.toJsonString(), Charsets.UTF_8)
+                runCatching { tmp.delete() }
+            }
         }
     }
 }

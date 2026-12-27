@@ -119,6 +119,7 @@ import io.github.zennmn.fluentplayer.core.PlayerCustomActions
 import io.github.zennmn.fluentplayer.core.RepeatMode
 import io.github.zennmn.fluentplayer.formatTime
 import io.github.zennmn.fluentplayer.ui.components.AnimatedPlayPauseIcon
+import io.github.zennmn.fluentplayer.ui.components.rememberPlaybackProgress
 import io.github.zennmn.fluentplayer.ui.components.BlurPipeline
 import io.github.zennmn.fluentplayer.ui.components.CoverArtworkBloom
 import io.github.zennmn.fluentplayer.ui.components.CoverSwipeCarousel
@@ -652,8 +653,9 @@ fun NowPlayingDrawer(
                         .background(shellBg.copy(alpha = (1f - sheetFrame.backgroundAlpha * 0.85f).coerceIn(0f, 1f))),
                 ) {
                     if (sheetFrame.miniContentAlpha > 0.01f) {
-                        val miniProgress = if (state.durationMs > 0L) {
-                            (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+                        val liveMini = rememberPlaybackProgress(state.positionMs, state.durationMs)
+                        val miniProgress = if (liveMini.durationMs > 0L) {
+                            (liveMini.positionMs.toFloat() / liveMini.durationMs.toFloat()).coerceIn(0f, 1f)
                         } else 0f
                         Column(
                             modifier = Modifier
@@ -2028,7 +2030,8 @@ private fun LyricsDockControls(
     onAction: (PlayerActionButton) -> Unit,
 ) {
     val onOpenQuality = LocalOpenQualitySheet.current
-    val duration = state.durationMs.coerceAtLeast(1L)
+    val liveProgress = rememberPlaybackProgress(state.positionMs, state.durationMs)
+    val duration = liveProgress.durationMs.coerceAtLeast(1L)
     val leftHighlighted = (leftAction == PlayerActionButton.PURE_MODE && pureMode) ||
         (leftAction == PlayerActionButton.INCOGNITO && state.incognitoMode) ||
         (leftAction == PlayerActionButton.REPEAT_MODE && state.queue.repeatMode != RepeatMode.LIST)
@@ -2053,7 +2056,7 @@ private fun LyricsDockControls(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             FluentSlider(
-                value = state.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
+                value = liveProgress.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
                 onValueChange = { viewModel.previewSeek(it.toLong()) },
                 onValueChangeFinished = { viewModel.seekTo(it.toLong()) },
                 valueRange = 0f..duration.toFloat(),
@@ -2069,7 +2072,7 @@ private fun LyricsDockControls(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 FluentText(
-                    text = formatTime(state.positionMs),
+                    text = formatTime(liveProgress.positionMs),
                     style = FluentTheme.typography.badge,
                     color = Color.White.copy(alpha = 0.72f),
                 )
@@ -2085,7 +2088,7 @@ private fun LyricsDockControls(
                         .padding(horizontal = 8.dp),
                 )
                 FluentText(
-                    text = formatTime(state.durationMs),
+                    text = formatTime(liveProgress.durationMs),
                     style = FluentTheme.typography.badge,
                     color = Color.White.copy(alpha = 0.72f),
                 )
@@ -2168,7 +2171,8 @@ private fun AppleImmersiveWhiteControls(
     onAction: (PlayerActionButton) -> Unit,
 ) {
     val onOpenQuality = LocalOpenQualitySheet.current
-    val duration = state.durationMs.coerceAtLeast(1L)
+    val liveProgress = rememberPlaybackProgress(state.positionMs, state.durationMs)
+    val duration = liveProgress.durationMs.coerceAtLeast(1L)
     val playBtnSize = if (compact) 52.dp else 64.dp
     val skipBtnSize = if (compact) 42.dp else 48.dp
 
@@ -2210,7 +2214,7 @@ private fun AppleImmersiveWhiteControls(
         // Apple Music expanding capsule scrubber (color gradients cleanly to luminous white)
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             AppleImmersiveSlider(
-                value = state.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
+                value = liveProgress.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
                 valueRange = 0f..duration.toFloat(),
                 tintSeed = tintSeed,
                 palette = palette,
@@ -2223,7 +2227,7 @@ private fun AppleImmersiveWhiteControls(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 FluentText(
-                    text = formatTime(state.positionMs),
+                    text = formatTime(liveProgress.positionMs),
                     style = FluentTheme.typography.badge,
                     color = Color.White.copy(alpha = palette.secondaryAlpha),
                 )
@@ -2239,7 +2243,7 @@ private fun AppleImmersiveWhiteControls(
                         .padding(horizontal = 8.dp),
                 )
                 FluentText(
-                    text = formatTime(state.durationMs),
+                    text = formatTime(liveProgress.durationMs),
                     style = FluentTheme.typography.badge,
                     color = Color.White.copy(alpha = palette.secondaryAlpha),
                 )
@@ -3119,14 +3123,15 @@ private fun TransportAndQuickActions(
     onAction: (PlayerActionButton) -> Unit,
 ) {
     val onOpenQuality = LocalOpenQualitySheet.current
-    val duration = state.durationMs.coerceAtLeast(1L)
+    val liveProgress = rememberPlaybackProgress(state.positionMs, state.durationMs)
+    val duration = liveProgress.durationMs.coerceAtLeast(1L)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             FluentSlider(
-                value = state.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
+                value = liveProgress.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
                 onValueChange = { viewModel.previewSeek(it.toLong()) },
                 onValueChangeFinished = { viewModel.seekTo(it.toLong()) },
                 valueRange = 0f..duration.toFloat(),
@@ -3143,7 +3148,7 @@ private fun TransportAndQuickActions(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 FluentText(
-                    text = formatTime(state.positionMs),
+                    text = formatTime(liveProgress.positionMs),
                     style = if (compact) FluentTheme.typography.badge else FluentTheme.typography.caption,
                     color = Color.White.copy(alpha = 0.72f),
                 )
@@ -3159,7 +3164,7 @@ private fun TransportAndQuickActions(
                         .padding(horizontal = 8.dp),
                 )
                 FluentText(
-                    text = formatTime(state.durationMs),
+                    text = formatTime(liveProgress.durationMs),
                     style = if (compact) FluentTheme.typography.badge else FluentTheme.typography.caption,
                     color = Color.White.copy(alpha = 0.72f),
                 )

@@ -114,10 +114,43 @@ fun trimQueueForPersistence(
     return items.subList(start, end) to (safeIndex - start)
 }
 
+internal fun computeQueueSignatureFromIds(ids: List<String>): String {
+    if (ids.isEmpty()) return "0:0"
+    var h = 1125899906842597L
+    for (id in ids) {
+        h = h * 31L + id.hashCode().toLong()
+    }
+    val mid = ids[ids.size / 2]
+    return "${ids.size}:${ids.first().hashCode()}:${mid.hashCode()}:${ids.last().hashCode()}:$h"
+}
+
+internal fun computeQueueSignature(tracks: List<TrackItem>): String {
+    if (tracks.isEmpty()) return "0:0"
+    var h = 1125899906842597L
+    for (track in tracks) {
+        h = h * 31L + track.id.hashCode().toLong()
+    }
+    val mid = tracks[tracks.size / 2].id
+    return "${tracks.size}:${tracks.first().id.hashCode()}:${mid.hashCode()}:${tracks.last().id.hashCode()}:$h"
+}
+
 class PlaybackStateStore(context: Context) {
     private val file = File(context.filesDir, "last_playback_state.json")
+    private val progressFile = File(context.filesDir, "last_playback_progress.json")
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    @Volatile
+    private var lastSavedQueueSignature: String? = null
 
+    private fun writeAtomically(target: File, content: String) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(content)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content)
+            runCatching { tmp.delete() }
+        }
+    }
+
+    @Synchronized
     fun save(
         queue: PlaybackQueueState,
         positionMs: Long,
@@ -129,14 +162,32 @@ class PlaybackStateStore(context: Context) {
             return
         }
         val (trimmed, newIndex) = trimQueueForPersistence(queue, maxTracks = 2000)
+        val queueSig = computeQueueSignature(trimmed)
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeDur = durationMs.coerceAtLeast(0L)
+        val safeSpeed = playbackSpeed.coerceIn(0.5f, 2.5f)
+        val savedAt = System.currentTimeMillis()
         runCatching {
+            if (queueSig == lastSavedQueueSignature && file.exists()) {
+                val delta = buildJsonObject {
+                    put("queueSignature", queueSig)
+                    put("currentIndex", newIndex)
+                    put("repeatModeName", queue.repeatMode.name)
+                    put("positionMs", safePos)
+                    put("durationMs", safeDur)
+                    put("playbackSpeed", safeSpeed)
+                    put("savedAtMs", savedAt)
+                }.toString()
+                writeAtomically(progressFile, delta)
+                return@runCatching
+            }
             val encoded = buildJsonObject {
                 put("currentIndex", newIndex)
                 put("repeatModeName", queue.repeatMode.name)
-                put("positionMs", positionMs.coerceAtLeast(0L))
-                put("durationMs", durationMs.coerceAtLeast(0L))
-                put("playbackSpeed", playbackSpeed.coerceIn(0.5f, 2.5f))
-                put("savedAtMs", System.currentTimeMillis())
+                put("positionMs", safePos)
+                put("durationMs", safeDur)
+                put("playbackSpeed", safeSpeed)
+                put("savedAtMs", savedAt)
                 put(
                     "tracks",
                     buildJsonArray {
@@ -165,10 +216,13 @@ class PlaybackStateStore(context: Context) {
                     },
                 )
             }.toString()
-            file.writeText(encoded)
+            writeAtomically(file, encoded)
+            lastSavedQueueSignature = queueSig
+            if (progressFile.exists()) runCatching { progressFile.delete() }
         }
     }
 
+    @Synchronized
     fun load(): SavedPlaybackSnapshot? {
         if (!file.exists()) return null
         return runCatching {
@@ -196,23 +250,52 @@ class PlaybackStateStore(context: Context) {
                     bitrateBps = obj["bitrateBps"]?.jsonPrimitive?.longOrNull ?: 0L,
                 )
             }
-            val currentIndex = root["currentIndex"]?.jsonPrimitive?.intOrNull ?: -1
+            var currentIndex = root["currentIndex"]?.jsonPrimitive?.intOrNull ?: -1
             if (tracks.isEmpty() || currentIndex !in tracks.indices) return null
+            var repeatModeName = root["repeatModeName"]?.jsonPrimitive?.contentOrNull ?: RepeatMode.LIST.name
+            var positionMs = root["positionMs"]?.jsonPrimitive?.longOrNull ?: 0L
+            var durationMs = root["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L
+            var playbackSpeed = root["playbackSpeed"]?.jsonPrimitive?.floatOrNull ?: 1.0f
+            var savedAtMs = root["savedAtMs"]?.jsonPrimitive?.longOrNull ?: 0L
+
+            val baseSig = computeQueueSignatureFromIds(tracks.map { it.id })
+            lastSavedQueueSignature = baseSig
+
+            if (progressFile.exists()) {
+                runCatching {
+                    val pObj = json.parseToJsonElement(progressFile.readText()).jsonObject
+                    val pSig = pObj["queueSignature"]?.jsonPrimitive?.contentOrNull
+                    val pSavedAt = pObj["savedAtMs"]?.jsonPrimitive?.longOrNull ?: 0L
+                    val pIdx = pObj["currentIndex"]?.jsonPrimitive?.intOrNull ?: -1
+                    if (pSig == baseSig && pSavedAt >= savedAtMs && pIdx in tracks.indices) {
+                        currentIndex = pIdx
+                        repeatModeName = pObj["repeatModeName"]?.jsonPrimitive?.contentOrNull ?: repeatModeName
+                        positionMs = pObj["positionMs"]?.jsonPrimitive?.longOrNull ?: positionMs
+                        durationMs = pObj["durationMs"]?.jsonPrimitive?.longOrNull ?: durationMs
+                        playbackSpeed = pObj["playbackSpeed"]?.jsonPrimitive?.floatOrNull ?: playbackSpeed
+                        savedAtMs = pSavedAt
+                    }
+                }
+            }
+
             SavedPlaybackSnapshot(
                 tracks = tracks,
                 currentIndex = currentIndex,
-                repeatModeName = root["repeatModeName"]?.jsonPrimitive?.contentOrNull ?: RepeatMode.LIST.name,
-                positionMs = root["positionMs"]?.jsonPrimitive?.longOrNull ?: 0L,
-                durationMs = root["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
-                playbackSpeed = root["playbackSpeed"]?.jsonPrimitive?.floatOrNull ?: 1.0f,
-                savedAtMs = root["savedAtMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                repeatModeName = repeatModeName,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                playbackSpeed = playbackSpeed,
+                savedAtMs = savedAtMs,
             )
         }.getOrNull()
     }
 
+    @Synchronized
     fun clear() {
+        lastSavedQueueSignature = null
         runCatching {
             if (file.exists()) file.delete()
+            if (progressFile.exists()) progressFile.delete()
         }
     }
 }

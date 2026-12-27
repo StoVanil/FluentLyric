@@ -79,6 +79,7 @@ import io.github.zennmn.fluentplayer.core.PlayerActionButton
 import io.github.zennmn.fluentplayer.core.RepeatMode
 import io.github.zennmn.fluentplayer.formatTime
 import io.github.zennmn.fluentplayer.ui.components.AnimatedPlayPauseIcon
+import io.github.zennmn.fluentplayer.ui.components.rememberPlaybackProgress
 import io.github.zennmn.fluentplayer.ui.components.CoverArtworkBloom
 import io.github.zennmn.fluentplayer.ui.components.CoverSwipeCarousel
 import io.github.zennmn.fluentplayer.ui.components.FadingMarqueeText
@@ -561,7 +562,8 @@ fun IntegratedPortraitPlayerBody(
         }
 
         // Shared transparent bottom transport dock (EXACT SAME HEIGHT for Image 2 & Image 3!)
-        val duration = state.durationMs.coerceAtLeast(1L)
+        val liveProgress = rememberPlaybackProgress(state.positionMs, state.durationMs)
+        val duration = liveProgress.durationMs.coerceAtLeast(1L)
         val repeatIcon = when (state.queue.repeatMode) {
             RepeatMode.ONE -> FluentIcons.RepeatOne
             RepeatMode.SHUFFLE -> FluentIcons.Shuffle
@@ -581,7 +583,7 @@ fun IntegratedPortraitPlayerBody(
         ) {
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 MinimalWhiteDotSlider(
-                    value = state.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
+                    value = liveProgress.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
                     valueRange = 0f..duration.toFloat(),
                     tintSeed = seedColor,
                     palette = whitePalette,
@@ -594,7 +596,7 @@ fun IntegratedPortraitPlayerBody(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     FluentText(
-                        text = formatTime(state.positionMs),
+                        text = formatTime(liveProgress.positionMs),
                         style = FluentTheme.typography.badge,
                         color = Color.White.copy(alpha = whitePalette.secondaryAlpha),
                     )
@@ -608,7 +610,7 @@ fun IntegratedPortraitPlayerBody(
                             .padding(horizontal = 6.dp),
                     )
                     FluentText(
-                        text = formatTime(state.durationMs),
+                        text = formatTime(liveProgress.durationMs),
                         style = FluentTheme.typography.badge,
                         color = Color.White.copy(alpha = whitePalette.secondaryAlpha),
                     )

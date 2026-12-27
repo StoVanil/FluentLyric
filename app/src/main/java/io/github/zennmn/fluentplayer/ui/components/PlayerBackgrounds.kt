@@ -32,21 +32,26 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.isActive
 import kotlin.math.cos
@@ -222,6 +227,7 @@ fun PlayerBackdropRenderer(
                     alpha = 1f,
                     speedMultiplier = config.fluidSpeed.coerceIn(0.25f, 2.5f),
                     saturationScale = config.fluidSaturation.coerceIn(0.5f, 1.6f),
+                    isPlaying = isPlaying,
                     modifier = Modifier.fillMaxSize(),
                 )
                 val darken = config.fluidDarken.coerceIn(0.05f, 0.72f)
@@ -298,7 +304,7 @@ private fun CoverBlurBackdrop(
     val satFilter = remember(saturation) {
         ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(saturation) })
     }
-    val breathScale = if (breathing) {
+    val breathScaleState = if (breathing) {
         val inf = rememberInfiniteTransition(label = "coverBlurBreath")
         inf.animateFloat(
             initialValue = 1.06f,
@@ -308,8 +314,8 @@ private fun CoverBlurBackdrop(
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "coverBlurScale",
-        ).value
-    } else 1.06f
+        )
+    } else null
 
     AnimatedContent(
         targetState = artworkBitmap,
@@ -335,8 +341,9 @@ private fun CoverBlurBackdrop(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = breathScale
-                        scaleY = breathScale
+                        val s = breathScaleState?.value ?: 1.06f
+                        scaleX = s
+                        scaleY = s
                     }
                     .then(blurMod),
             )
@@ -391,19 +398,20 @@ private fun AppleMeshBackdrop(
     isPlaying: Boolean,
     animate: Boolean,
 ) {
-    var time by remember { mutableFloatStateOf(0f) }
+    val timeState = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(animate, flowSpeed, isPlaying) {
         if (!animate) return@LaunchedEffect
         val speed = if (isPlaying) flowSpeed else flowSpeed * 0.22f
-        val start = time
+        val start = timeState.floatValue
         val origin = withFrameNanos { it }
         var lastEmit = origin
-        val minStep = 1_000_000_000L / 45L
+        val targetFps = if (isPlaying) 30L else 15L
+        val minStep = 1_000_000_000L / targetFps
         while (isActive) {
             val now = withFrameNanos { it }
             if (now - lastEmit < minStep) continue
             lastEmit = now
-            time = start + ((now - origin) / 1_000_000_000f) * speed
+            timeState.floatValue = start + ((now - origin) / 1_000_000_000f) * speed
         }
     }
 
@@ -411,17 +419,19 @@ private fun AppleMeshBackdrop(
         artworkBitmap?.let { runCatching { scaleArtworkForBackdrop(it, renderScale) }.getOrNull() }
     }
 
-    val beatPulse = if (isPlaying && animate && lowFreqBeat > 0.01f) {
-        val wave = 0.5f + 0.5f * sin(time * 2.4f)
-        1f + wave * wave * lowFreqBeat * 0.14f
-    } else 1f
+    val beatPulseProvider: () -> Float = {
+        if (isPlaying && animate && lowFreqBeat > 0.01f) {
+            val wave = 0.5f + 0.5f * sin(timeState.floatValue * 2.4f)
+            1f + wave * wave * lowFreqBeat * 0.14f
+        } else 1f
+    }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && scaledArt != null && animate) {
         AppleMeshAgslCanvas(
             bitmap = scaledArt,
-            time = time,
+            timeProvider = { timeState.floatValue },
             subdivision = subdivision.toFloat(),
-            beatZoom = beatPulse,
+            beatZoomProvider = beatPulseProvider,
             saturation = saturation,
             darken = darken,
             modifier = Modifier.fillMaxSize(),
@@ -431,9 +441,9 @@ private fun AppleMeshBackdrop(
             artworkBitmap = scaledArt,
             seedColor = seedColor,
             accentGlow = accentGlow,
-            time = time,
+            timeProvider = { timeState.floatValue },
             subdivision = subdivision,
-            beatZoom = beatPulse,
+            beatZoomProvider = beatPulseProvider,
             saturation = saturation,
             darken = darken,
             modifier = Modifier.fillMaxSize(),
@@ -445,9 +455,9 @@ private fun AppleMeshBackdrop(
 @Composable
 private fun AppleMeshAgslCanvas(
     bitmap: Bitmap,
-    time: Float,
+    timeProvider: () -> Float,
     subdivision: Float,
-    beatZoom: Float,
+    beatZoomProvider: () -> Float,
     saturation: Float,
     darken: Float,
     modifier: Modifier = Modifier,
@@ -463,20 +473,42 @@ private fun AppleMeshAgslCanvas(
         }.getOrNull()
     }
     if (shader == null || bitmapShader == null) {
-        AppleMeshFallbackCanvas(bitmap, Color(0xFF28558A), Color(0xFF6B3A8A), time, subdivision.roundToInt(), beatZoom, saturation, darken, modifier)
+        AppleMeshFallbackCanvas(bitmap, Color(0xFF28558A), Color(0xFF6B3A8A), timeProvider, subdivision.roundToInt(), beatZoomProvider, saturation, darken, modifier)
         return
     }
     val brush = remember(shader) { ShaderBrush(shader) }
-    Canvas(modifier = modifier) {
-        shader.setInputShader("uArtwork", bitmapShader)
-        shader.setFloatUniform("uResolution", size.width, size.height)
-        shader.setFloatUniform("uTexSize", bitmap.width.toFloat(), bitmap.height.toFloat())
-        shader.setFloatUniform("uTime", time)
-        shader.setFloatUniform("uSubdivision", subdivision)
-        shader.setFloatUniform("uBeatZoom", beatZoom)
-        shader.setFloatUniform("uSaturation", saturation)
-        shader.setFloatUniform("uDarken", darken)
-        drawRect(brush = brush)
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(
+            modifier = Modifier.layout { measurable, constraints ->
+                val fullW = constraints.maxWidth.coerceAtLeast(1)
+                val fullH = constraints.maxHeight.coerceAtLeast(1)
+                val lowW = (fullW / 4).coerceAtLeast(1)
+                val lowH = (fullH / 4).coerceAtLeast(1)
+                val placeable = measurable.measure(Constraints.fixed(lowW, lowH))
+                layout(fullW, fullH) {
+                    placeable.placeWithLayer((fullW - lowW) / 2, (fullH - lowH) / 2) {
+                        scaleX = (fullW.toFloat() / lowW.toFloat()) + 0.005f
+                        scaleY = (fullH.toFloat() / lowH.toFloat()) + 0.005f
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
+                }
+            },
+        ) {
+            shader.setInputShader("uArtwork", bitmapShader)
+            shader.setFloatUniform("uResolution", size.width, size.height)
+            shader.setFloatUniform("uTexSize", bitmap.width.toFloat(), bitmap.height.toFloat())
+            shader.setFloatUniform("uTime", timeProvider())
+            shader.setFloatUniform("uSubdivision", subdivision)
+            shader.setFloatUniform("uBeatZoom", beatZoomProvider())
+            shader.setFloatUniform("uSaturation", saturation)
+            shader.setFloatUniform("uDarken", darken)
+            drawRect(brush = brush)
+        }
     }
 }
 
@@ -485,9 +517,9 @@ private fun AppleMeshFallbackCanvas(
     artworkBitmap: Bitmap?,
     seedColor: Color,
     accentGlow: Color,
-    time: Float,
+    timeProvider: () -> Float,
     subdivision: Int,
-    beatZoom: Float,
+    beatZoomProvider: () -> Float,
     saturation: Float,
     darken: Float,
     modifier: Modifier = Modifier,
@@ -512,14 +544,17 @@ private fun AppleMeshFallbackCanvas(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        val beatZoom = beatZoomProvider()
                         scaleX = 1.24f * beatZoom
                         scaleY = 1.24f * beatZoom
-                        rotationZ = sin(time * 0.14f) * 14f
+                        rotationZ = sin(timeProvider() * 0.14f) * 14f
                     }
                     .then(blurMod),
             )
         }
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val time = timeProvider()
+            val beatZoom = beatZoomProvider()
             val drift = 0.14f + subdivision * 0.01f
             val c1 = Offset(size.width * (0.28f + cos(time * 0.35f) * drift), size.height * (0.24f + sin(time * 0.28f) * drift))
             val c2 = Offset(size.width * (0.76f + sin(time * 0.31f) * drift), size.height * (0.68f + cos(time * 0.26f) * drift))

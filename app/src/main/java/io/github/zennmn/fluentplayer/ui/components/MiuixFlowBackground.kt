@@ -26,8 +26,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.cos
@@ -395,6 +400,7 @@ fun MiuixFlowBackground(
     alpha: Float = 1f,
     speedMultiplier: Float = 1.0f,
     saturationScale: Float = 1.0f,
+    isPlaying: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val animatedSurface by animateColorAsState(
@@ -436,39 +442,41 @@ fun MiuixFlowBackground(
         }
     }
 
-    var animTime by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(dynamicFlow, safeSpeed) {
+    val animTimeState = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(dynamicFlow, safeSpeed, isPlaying) {
         if (!dynamicFlow) return@LaunchedEffect
-        val startOffset = animTime
-        val minDeltaNanos = 1_000_000_000L / 60L
+        val startOffset = animTimeState.floatValue
+        val targetFps = if (isPlaying) 30L else 15L
+        val minDeltaNanos = 1_000_000_000L / targetFps
         val origin = withFrameNanos { it }
         var lastEmit = origin
         while (isActive) {
             val now = withFrameNanos { it }
             if (now - lastEmit < minDeltaNanos) continue
             lastEmit = now
-            animTime = startOffset + ((now - origin) / 1_000_000_000f) * safeSpeed
+            animTimeState.floatValue = startOffset + ((now - origin) / 1_000_000_000f) * safeSpeed
         }
     }
 
+    val clampedAlpha = alpha.coerceIn(0f, 1f)
     Box(modifier = modifier.fillMaxSize()) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             MiuixAgslFlowCanvas(
                 surfaceColor = animatedSurface,
                 preset = preset,
                 fullSize = fullSize,
-                alpha = alpha.coerceIn(0f, 1f),
-                animTime = animTime,
-                colorStage = colorStage.value,
+                alpha = clampedAlpha,
+                animTimeProvider = { animTimeState.floatValue },
+                colorStageProvider = { colorStage.value },
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
             MiuixFallbackFlowCanvas(
                 surfaceColor = animatedSurface,
                 preset = preset,
-                alpha = alpha.coerceIn(0f, 1f),
-                animTime = animTime,
-                colorStage = colorStage.value,
+                alpha = clampedAlpha,
+                animTimeProvider = { animTimeState.floatValue },
+                colorStageProvider = { colorStage.value },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -482,8 +490,8 @@ private fun MiuixAgslFlowCanvas(
     preset: MiuixFlowPreset,
     fullSize: Boolean,
     alpha: Float,
-    animTime: Float,
-    colorStage: Float,
+    animTimeProvider: () -> Float,
+    colorStageProvider: () -> Float,
     modifier: Modifier = Modifier,
 ) {
     val shader = remember {
@@ -497,7 +505,7 @@ private fun MiuixAgslFlowCanvas(
         }.getOrNull()
     }
     if (shader == null) {
-        MiuixFallbackFlowCanvas(surfaceColor, preset, alpha, animTime, colorStage, modifier)
+        MiuixFallbackFlowCanvas(surfaceColor, preset, alpha, animTimeProvider, colorStageProvider, modifier)
         return
     }
     val brush = remember(shader) { ShaderBrush(shader) }
@@ -505,36 +513,63 @@ private fun MiuixAgslFlowCanvas(
     val pointsAnimBuf = remember { FloatArray(8) }
     val colorsBuf = remember { FloatArray(16) }
 
-    Canvas(modifier = modifier) {
-        drawRect(surfaceColor)
-        if (alpha <= 0.001f || size.width <= 1f || size.height <= 1f) return@Canvas
-        val drawHeight = if (fullSize) size.height * 0.88f else size.height * 0.56f
-        val heightRatio = drawHeight / size.height
-        if (size.width <= size.height) {
-            boundBuf[0] = 0f
-            boundBuf[1] = 1f - heightRatio
-            boundBuf[2] = 1f
-            boundBuf[3] = heightRatio
-        } else {
-            val aspectRatio = size.width / size.height
-            val centerY = 1f - heightRatio / 2f
-            boundBuf[0] = 0f
-            boundBuf[1] = centerY - aspectRatio / 2f
-            boundBuf[2] = 1f
-            boundBuf[3] = aspectRatio
-        }
-        updatePointsBuffer(animTime, preset, pointsAnimBuf)
-        updateColorsBuffer(preset, colorStage, colorsBuf)
+    // Render AGSL shader into a 1/4-resolution hardware offscreen FBO and upscale 4x with
+    // bilinear filtering: cuts fragment shader pixel count by 16x with zero visual degradation
+    // on soft aurora gradients.
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(
+            modifier = Modifier.layout { measurable, constraints ->
+                val fullW = constraints.maxWidth.coerceAtLeast(1)
+                val fullH = constraints.maxHeight.coerceAtLeast(1)
+                val lowW = (fullW / 4).coerceAtLeast(1)
+                val lowH = (fullH / 4).coerceAtLeast(1)
+                val placeable = measurable.measure(Constraints.fixed(lowW, lowH))
+                layout(fullW, fullH) {
+                    placeable.placeWithLayer((fullW - lowW) / 2, (fullH - lowH) / 2) {
+                        scaleX = (fullW.toFloat() / lowW.toFloat()) + 0.005f
+                        scaleY = (fullH.toFloat() / lowH.toFloat()) + 0.005f
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
+                }
+            },
+        ) {
+            val animTime = animTimeProvider()
+            val colorStage = colorStageProvider()
+            drawRect(surfaceColor)
+            if (alpha <= 0.001f || size.width <= 1f || size.height <= 1f) return@Canvas
+            val drawHeight = if (fullSize) size.height * 0.88f else size.height * 0.56f
+            val heightRatio = drawHeight / size.height
+            if (size.width <= size.height) {
+                boundBuf[0] = 0f
+                boundBuf[1] = 1f - heightRatio
+                boundBuf[2] = 1f
+                boundBuf[3] = heightRatio
+            } else {
+                val aspectRatio = size.width / size.height
+                val centerY = 1f - heightRatio / 2f
+                boundBuf[0] = 0f
+                boundBuf[1] = centerY - aspectRatio / 2f
+                boundBuf[2] = 1f
+                boundBuf[3] = aspectRatio
+            }
+            updatePointsBuffer(animTime, preset, pointsAnimBuf)
+            updateColorsBuffer(preset, colorStage, colorsBuf)
 
-        shader.setFloatUniform("uResolution", size.width, size.height)
-        shader.setFloatUniform("uBound", boundBuf)
-        shader.setFloatUniform("uPoints", preset.points)
-        shader.setFloatUniform("uPointsAnim", pointsAnimBuf)
-        shader.setFloatUniform("uColors", colorsBuf)
-        shader.setFloatUniform("uLightOffset", preset.lightOffset)
-        shader.setFloatUniform("uSaturateOffset", preset.saturateOffset)
-        shader.setFloatUniform("uAnimTime", animTime)
-        drawRect(brush = brush, alpha = alpha)
+            shader.setFloatUniform("uResolution", size.width, size.height)
+            shader.setFloatUniform("uBound", boundBuf)
+            shader.setFloatUniform("uPoints", preset.points)
+            shader.setFloatUniform("uPointsAnim", pointsAnimBuf)
+            shader.setFloatUniform("uColors", colorsBuf)
+            shader.setFloatUniform("uLightOffset", preset.lightOffset)
+            shader.setFloatUniform("uSaturateOffset", preset.saturateOffset)
+            shader.setFloatUniform("uAnimTime", animTime)
+            drawRect(brush = brush, alpha = alpha)
+        }
     }
 }
 
@@ -543,13 +578,15 @@ private fun MiuixFallbackFlowCanvas(
     surfaceColor: Color,
     preset: MiuixFlowPreset,
     alpha: Float,
-    animTime: Float,
-    colorStage: Float,
+    animTimeProvider: () -> Float,
+    colorStageProvider: () -> Float,
     modifier: Modifier = Modifier,
 ) {
     val pointsAnimBuf = remember { FloatArray(8) }
     val colorsBuf = remember { FloatArray(16) }
     Canvas(modifier = modifier) {
+        val animTime = animTimeProvider()
+        val colorStage = colorStageProvider()
         drawRect(surfaceColor)
         if (alpha <= 0.001f) return@Canvas
         updatePointsBuffer(animTime, preset, pointsAnimBuf)

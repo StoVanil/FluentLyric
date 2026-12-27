@@ -89,4 +89,20 @@ class QueueAndStatsTest {
         assertEquals("Aimer", snap.topArtists.first().artist)
         assertEquals(1, snap.dailyStats.size)
     }
+
+    @Test
+    fun listeningStatsAggregator_todayKeyCachesSameDayAndRollsOverNextDay() {
+        val agg = ListeningStatsAggregator()
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 27, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val morning = cal.timeInMillis
+        val night = morning + 13L * 3_600_000L
+        val nextDay = morning + 15L * 3_600_000L
+
+        assertEquals("2026-12-27", agg.todayKey(morning))
+        assertEquals("2026-12-27", agg.todayKey(night))
+        assertEquals("2026-12-28", agg.todayKey(nextDay))
+    }
 }

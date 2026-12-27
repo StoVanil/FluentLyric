@@ -74,4 +74,23 @@ class PlaybackStateStoreTest {
         assertEquals(44_100, decoded[0].metadata.sampleRateHz)
         assertEquals(209_000L, decoded[0].metadata.durationMs)
     }
+
+    @Test
+    fun queueSignature_isStableAcrossReadsAndSensitiveToOrderOrContent() {
+        val listA = (0 until 50).map { track(it) }
+        val sigA1 = computeQueueSignature(listA)
+        val sigA2 = computeQueueSignatureFromIds(listA.map { it.id })
+        assertEquals(sigA1, sigA2)
+
+        val reordered = listA.toMutableList().apply {
+            val tmp = this[1]
+            this[1] = this[2]
+            this[2] = tmp
+        }
+        val sigReordered = computeQueueSignature(reordered)
+        org.junit.Assert.assertNotEquals(sigA1, sigReordered)
+
+        val shorter = listA.dropLast(1)
+        org.junit.Assert.assertNotEquals(sigA1, computeQueueSignature(shorter))
+    }
 }

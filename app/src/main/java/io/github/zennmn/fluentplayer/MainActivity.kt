@@ -120,6 +120,8 @@ import io.github.zennmn.fluentplayer.core.ncm.NcmSong
 import io.github.zennmn.fluentplayer.core.update.ApkUpdateInstaller
 import io.github.zennmn.fluentplayer.service.PlaybackService
 import io.github.zennmn.fluentplayer.ui.components.AnimatedPlayPauseIcon
+import io.github.zennmn.fluentplayer.ui.components.LocalPlaybackProgressFlow
+import io.github.zennmn.fluentplayer.ui.components.rememberPlaybackProgress
 import io.github.zennmn.fluentplayer.ui.components.FluentAboutDialog
 import io.github.zennmn.fluentplayer.ui.components.FluentDownloadManageSheet
 import io.github.zennmn.fluentplayer.ui.components.FluentDownloadQualityDialog
@@ -498,6 +500,7 @@ private fun FluentPlayerApp(
                     LocalFluentWindowInfo provides windowInfo,
                     LocalMotionCurvePreset provides state.motionCurvePreset,
                     LocalBlurPipeline provides state.blurPipeline,
+                    LocalPlaybackProgressFlow provides viewModel.playbackProgress,
                 ) {
                     val isTabletLayout = windowInfo.useDesktopTransportBar
                     val isPhoneLandscape = windowInfo.layoutClass == FluentLayoutClass.PHONE_LANDSCAPE
@@ -1849,33 +1852,13 @@ private fun FluentDesktopTransportBar(
                         )
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FluentText(
-                        text = formatTime(state.positionMs),
-                        style = FluentTheme.typography.badge,
-                        color = colors.textSecondary,
-                    )
-                    FluentSlider(
-                        value = state.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
-                        onValueChange = { viewModel.previewSeek(it.toLong()) },
-                        onValueChangeFinished = { viewModel.seekTo(it.toLong()) },
-                        valueRange = 0f..duration.toFloat(),
-                        animateRewind = true,
-                        trackKey = track.id,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(24.dp),
-                    )
-                    FluentText(
-                        text = formatTime(state.durationMs),
-                        style = FluentTheme.typography.badge,
-                        color = colors.textSecondary,
-                    )
-                }
+                LiveSeekRow(
+                    fallbackPositionMs = state.positionMs,
+                    fallbackDurationMs = state.durationMs,
+                    trackId = track.id,
+                    onPreviewSeek = { viewModel.previewSeek(it) },
+                    onSeekTo = { viewModel.seekTo(it) },
+                )
             }
 
             // Right: Utility actions
@@ -1922,6 +1905,92 @@ private fun FluentDesktopTransportBar(
     }
 }
 
+@Composable
+private fun LiveThinProgressLine(
+    fallbackPositionMs: Long,
+    fallbackDurationMs: Long,
+    trackColor: Color,
+    fillColor: Color,
+    showFill: Boolean = true,
+) {
+    val progress = rememberPlaybackProgress(fallbackPositionMs, fallbackDurationMs)
+    val ratio = if (progress.durationMs > 0L) {
+        (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.5.dp)
+            .background(trackColor),
+    ) {
+        if (showFill) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(ratio)
+                    .height(2.5.dp)
+                    .background(fillColor),
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveArtistTimeSubtitle(
+    artist: String,
+    fallbackPositionMs: Long,
+    fallbackDurationMs: Long,
+) {
+    val colors = FluentTheme.colors
+    val progress = rememberPlaybackProgress(fallbackPositionMs, fallbackDurationMs)
+    FluentText(
+        text = "$artist · ${formatTime(progress.positionMs)} / ${formatTime(progress.durationMs)}",
+        style = FluentTheme.typography.badge,
+        color = colors.textSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
+private fun LiveSeekRow(
+    fallbackPositionMs: Long,
+    fallbackDurationMs: Long,
+    trackId: String,
+    onPreviewSeek: (Long) -> Unit,
+    onSeekTo: (Long) -> Unit,
+) {
+    val colors = FluentTheme.colors
+    val progress = rememberPlaybackProgress(fallbackPositionMs, fallbackDurationMs)
+    val duration = progress.durationMs.coerceAtLeast(1L)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        FluentText(
+            text = formatTime(progress.positionMs),
+            style = FluentTheme.typography.badge,
+            color = colors.textSecondary,
+        )
+        FluentSlider(
+            value = progress.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
+            onValueChange = { onPreviewSeek(it.toLong()) },
+            onValueChangeFinished = { onSeekTo(it.toLong()) },
+            valueRange = 0f..duration.toFloat(),
+            animateRewind = true,
+            trackKey = trackId,
+            modifier = Modifier
+                .weight(1f)
+                .height(24.dp),
+        )
+        FluentText(
+            text = formatTime(progress.durationMs),
+            style = FluentTheme.typography.badge,
+            color = colors.textSecondary,
+        )
+    }
+}
+
 /**
  * Compact docked single-row transport bar for phone landscape height.
  */
@@ -1942,9 +2011,6 @@ private fun FluentCompactLandscapeBar(
 ) {
     val colors = FluentTheme.colors
     val track = state.queue.currentTrack ?: return
-    val progress = if (state.durationMs > 0L) {
-        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
     var swipeAccum by remember { mutableFloatStateOf(0f) }
 
     FluentAcrylicSurface(
@@ -1978,19 +2044,12 @@ private fun FluentCompactLandscapeBar(
                     )
                 },
         ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.5.dp)
-                .background(colors.textPrimary.copy(alpha = 0.08f)),
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(progress)
-                    .height(2.5.dp)
-                    .background(colors.accent),
-            )
-        }
+        LiveThinProgressLine(
+            fallbackPositionMs = state.positionMs,
+            fallbackDurationMs = state.durationMs,
+            trackColor = colors.textPrimary.copy(alpha = 0.08f),
+            fillColor = colors.accent,
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2046,12 +2105,10 @@ private fun FluentCompactLandscapeBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                FluentText(
-                    text = "${track.displayArtist} · ${formatTime(state.positionMs)} / ${formatTime(state.durationMs)}",
-                    style = FluentTheme.typography.badge,
-                    color = colors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                LiveArtistTimeSubtitle(
+                    artist = track.displayArtist,
+                    fallbackPositionMs = state.positionMs,
+                    fallbackDurationMs = state.durationMs,
                 )
             }
             FluentSubtleIconButton(
@@ -2141,9 +2198,6 @@ private fun FluentMiniPlayerBar(
     val track = state.queue.currentTrack ?: return
     val cornerDp = FluentTheme.shapes.cardRadius
     val shape = RoundedCornerShape(cornerDp)
-    val progress = if (state.durationMs > 0L) {
-        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -2226,21 +2280,13 @@ private fun FluentMiniPlayerBar(
                 ),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.5.dp)
-                        .background(colors.textPrimary.copy(alpha = 0.08f)),
-                ) {
-                    if (isCenter) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(progress)
-                                .height(2.5.dp)
-                                .background(colors.accent),
-                        )
-                    }
-                }
+                LiveThinProgressLine(
+                    fallbackPositionMs = state.positionMs,
+                    fallbackDurationMs = state.durationMs,
+                    trackColor = colors.textPrimary.copy(alpha = 0.08f),
+                    fillColor = colors.accent,
+                    showFill = isCenter,
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

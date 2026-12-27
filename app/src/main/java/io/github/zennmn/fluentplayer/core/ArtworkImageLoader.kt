@@ -20,11 +20,19 @@ import java.security.MessageDigest
 object ArtworkImageLoader {
     private const val MAX_DISK_BYTES = 64L * 1024L * 1024L
 
-    private val lowResCache = object : LruCache<String, Bitmap>(6 * 1024 * 1024) {
+    private val lowResCacheBytes = (Runtime.getRuntime().maxMemory() / 64L)
+        .toInt()
+        .coerceIn(2 * 1024 * 1024, 4 * 1024 * 1024)
+
+    private val highResCacheBytes = (Runtime.getRuntime().maxMemory() / 24L)
+        .toInt()
+        .coerceIn(6 * 1024 * 1024, 10 * 1024 * 1024)
+
+    private val lowResCache = object : LruCache<String, Bitmap>(lowResCacheBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
 
-    private val highResCache = object : LruCache<String, Bitmap>(18 * 1024 * 1024) {
+    private val highResCache = object : LruCache<String, Bitmap>(highResCacheBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
 
