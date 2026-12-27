@@ -216,6 +216,7 @@ object DataMigrationBackupManager {
     private const val ENTRY_DOWNLOADS_INDEX = "downloaded_songs.json"
     private const val ENTRY_LISTENING_STATS = "listening_stats.json"
     private const val ENTRY_PLAYBACK_QUEUE = "last_playback_state.json"
+    private const val ENTRY_LOCAL_LIBRARY = "local_library.json"
     private const val ENTRY_PLAYER_PREFS = "fluent_player_prefs.json"
     private const val ENTRY_VIPER_PREFS = "fluent_viper_dsp.json"
     private const val ENTRY_SCRIPT_SOURCES = "script_sources.json"
@@ -315,6 +316,7 @@ object DataMigrationBackupManager {
                         ENTRY_DOWNLOADS_INDEX,
                         ENTRY_LISTENING_STATS,
                         ENTRY_PLAYBACK_QUEUE,
+                        ENTRY_LOCAL_LIBRARY,
                         ENTRY_SCRIPT_SOURCES,
                         ENTRY_HERO_BANNER,
                     )
@@ -404,6 +406,7 @@ object DataMigrationBackupManager {
                 val restoredAccount = copyIfExists(File(staging, ENTRY_LOCAL_ACCOUNT), File(context.filesDir, ENTRY_LOCAL_ACCOUNT))
                 val restoredStats = copyIfExists(File(staging, ENTRY_LISTENING_STATS), File(context.filesDir, ENTRY_LISTENING_STATS))
                 val restoredQueue = copyIfExists(File(staging, ENTRY_PLAYBACK_QUEUE), File(context.filesDir, ENTRY_PLAYBACK_QUEUE))
+                copyIfExists(File(staging, ENTRY_LOCAL_LIBRARY), File(context.filesDir, ENTRY_LOCAL_LIBRARY))
                 val restoredScripts = copyIfExists(File(staging, ENTRY_SCRIPT_SOURCES), File(context.filesDir, ENTRY_SCRIPT_SOURCES))
                 val targetHeroFile = File(context.filesDir, ENTRY_HERO_BANNER)
                 val restoredHero = copyIfExists(File(staging, ENTRY_HERO_BANNER), targetHeroFile)

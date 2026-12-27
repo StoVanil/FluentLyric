@@ -216,3 +216,91 @@ class PlaybackStateStore(context: Context) {
         }
     }
 }
+
+/**
+ * Pure JSON codec helpers for persisting imported/scanned local audio library items.
+ */
+object LocalLibraryCodec {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    fun encode(tracks: List<TrackItem>): String {
+        val nonDemo = tracks.filter { !it.isDemo && it.ncmSongId == null }
+        val arr = buildJsonArray {
+            for (track in nonDemo) {
+                val e = SavedTrackEntry.from(track)
+                add(
+                    buildJsonObject {
+                        put("id", e.id)
+                        put("uriString", e.uriString)
+                        put("isDemo", false)
+                        e.artworkUrl?.let { put("artworkUrl", it) }
+                        put("fileName", e.fileName)
+                        put("containerFormat", e.containerFormat)
+                        put("title", e.title)
+                        put("artist", e.artist)
+                        put("album", e.album)
+                        put("durationMs", e.durationMs)
+                        put("sampleRateHz", e.sampleRateHz)
+                        put("bitrateBps", e.bitrateBps)
+                    },
+                )
+            }
+        }
+        return arr.toString()
+    }
+
+    fun decode(rawJson: String): List<TrackItem> {
+        if (rawJson.isBlank()) return emptyList()
+        return runCatching {
+            val arr = json.parseToJsonElement(rawJson).jsonArray
+            arr.mapNotNull { el ->
+                val obj = el.jsonObject
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val uri = obj["uriString"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val isDemo = obj["isDemo"]?.jsonPrimitive?.booleanOrNull ?: false
+                if (isDemo || uri.isBlank()) return@mapNotNull null
+                SavedTrackEntry(
+                    id = id,
+                    uriString = uri,
+                    isDemo = false,
+                    artworkUrl = obj["artworkUrl"]?.jsonPrimitive?.contentOrNull,
+                    fileName = obj["fileName"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    containerFormat = obj["containerFormat"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    artist = obj["artist"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    album = obj["album"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    durationMs = obj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    sampleRateHz = obj["sampleRateHz"]?.jsonPrimitive?.intOrNull ?: 0,
+                    bitrateBps = obj["bitrateBps"]?.jsonPrimitive?.longOrNull ?: 0L,
+                ).toTrackItem()
+            }
+        }.getOrDefault(emptyList())
+    }
+}
+
+/**
+ * Persists the user's imported & scanned local audio library inside `filesDir/local_library.json`
+ * so tracks remain available across app restarts.
+ */
+class LocalLibraryStore(context: Context) {
+    private val file = File(context.filesDir, "local_library.json")
+
+    @Synchronized
+    fun save(tracks: List<TrackItem>) {
+        runCatching {
+            val encoded = LocalLibraryCodec.encode(tracks)
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(encoded)
+            if (!tmp.renameTo(file)) {
+                file.writeText(encoded)
+                tmp.delete()
+            }
+        }
+    }
+
+    @Synchronized
+    fun load(): List<TrackItem> {
+        if (!file.exists()) return emptyList()
+        return runCatching { LocalLibraryCodec.decode(file.readText()) }.getOrDefault(emptyList())
+    }
+}

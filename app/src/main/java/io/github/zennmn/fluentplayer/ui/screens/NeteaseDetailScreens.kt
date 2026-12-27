@@ -5,6 +5,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -112,6 +113,7 @@ import io.github.zennmn.fluentplayer.ui.components.computeXProfileHeaderMetrics
 import io.github.zennmn.fluentplayer.ui.components.fluentCardReveal
 import io.github.zennmn.fluentplayer.ui.components.profile
 import io.github.zennmn.fluentplayer.ui.components.rememberListScrollVelocity
+import kotlinx.coroutines.delay
 import io.github.zennmn.fluentplayer.ui.theme.FluentIcons
 import io.github.zennmn.fluentplayer.ui.theme.FluentTheme
 import kotlinx.coroutines.Dispatchers
@@ -796,6 +798,35 @@ fun NcmEntityFullScreenScaffold(
     }
 }
 
+private data class SegmentedTabState(
+    val displayedTab: Int,
+    val alpha: Float,
+    val scale: Float,
+)
+
+@Composable
+private fun rememberSegmentedTabTransition(selectedTab: Int): SegmentedTabState {
+    var displayedTab by remember { mutableIntStateOf(selectedTab) }
+    val alpha = remember { Animatable(1f) }
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != displayedTab) {
+            alpha.animateTo(0f, tween(durationMillis = 90, easing = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)))
+            displayedTab = selectedTab
+            scale.snapTo(0.96f)
+            delay(20L)
+            alpha.snapTo(0f)
+            alpha.animateTo(1f, tween(durationMillis = 180, easing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)))
+        }
+    }
+    LaunchedEffect(displayedTab) {
+        if (scale.value < 0.999f) {
+            scale.animateTo(1f, tween(durationMillis = 180, easing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)))
+        }
+    }
+    return SegmentedTabState(displayedTab, alpha.value, scale.value)
+}
+
 @Composable
 fun ArtistDetailScreen(
     detail: NcmArtistDetail,
@@ -816,6 +847,7 @@ fun ArtistDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     var selectedTab by remember(detail.artist.id) { mutableIntStateOf(1) } // Default to 音乐
+    val tabFade = rememberSegmentedTabTransition(selectedTab)
     val latestSong = detail.hotSongs.firstOrNull()
     val colors = FluentTheme.colors
 
@@ -852,10 +884,12 @@ fun ArtistDetailScreen(
         stickySubtitle = "${detail.artist.musicSize} 首单曲 · ${detail.artist.albumSize} 张专辑",
         modifier = modifier,
     ) {
-        when (selectedTab) {
+        when (tabFade.displayedTab) {
             0 -> item(key = "artist_bio") {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     FluentSettingsExpander(title = "歌手简介", leadingIcon = FluentIcons.Info, initiallyExpanded = true) {
@@ -883,7 +917,11 @@ fun ArtistDetailScreen(
                 items = detail.hotSongs,
                 key = { _, s -> "artist_song_${s.id}" },
             ) { idx, song ->
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
                     NcmDetailSongRow(
                         song = song,
                         index = idx,
@@ -911,7 +949,9 @@ fun ArtistDetailScreen(
                 AlbumListCardRow(
                     album = album,
                     onClick = { onOpenAlbum(album) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
         }
@@ -939,6 +979,7 @@ fun AlbumDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     var selectedTab by remember(detail.album.id) { mutableIntStateOf(1) }
+    val tabFade = rememberSegmentedTabTransition(selectedTab)
     val colors = FluentTheme.colors
     val dateStr = formatPublishDate(detail.album.publishTimeMs)
 
@@ -976,10 +1017,12 @@ fun AlbumDetailScreen(
         stickySubtitle = "${detail.songs.size} 首曲目",
         modifier = modifier,
     ) {
-        when (selectedTab) {
+        when (tabFade.displayedTab) {
             0 -> item(key = "album_info") {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     FluentSettingsExpander(title = "专辑简介", leadingIcon = FluentIcons.Info, initiallyExpanded = true) {
@@ -1018,7 +1061,11 @@ fun AlbumDetailScreen(
                 items = detail.songs,
                 key = { _, s -> "album_song_${s.id}" },
             ) { idx, song ->
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
                     NcmDetailSongRow(
                         song = song,
                         index = idx,
@@ -1046,7 +1093,9 @@ fun AlbumDetailScreen(
                 AlbumListCardRow(
                     album = album,
                     onClick = { onOpenAlbum(album) },
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
                 )
             }
         }
@@ -1073,6 +1122,7 @@ fun UserDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     var selectedTab by remember(detail.uid) { mutableIntStateOf(1) }
+    val tabFade = rememberSegmentedTabTransition(selectedTab)
     val colors = FluentTheme.colors
 
     NcmEntityFullScreenScaffold(
@@ -1110,10 +1160,12 @@ fun UserDetailScreen(
         stickySubtitle = "${detail.playlists.size} 个歌单",
         modifier = modifier,
     ) {
-        when (selectedTab) {
+        when (tabFade.displayedTab) {
             0 -> item(key = "user_info") {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     FluentSettingsExpander(title = "个性签名", leadingIcon = FluentIcons.Info, initiallyExpanded = true) {
@@ -1141,7 +1193,11 @@ fun UserDetailScreen(
                 items = detail.topSongs,
                 key = { _, s -> "user_song_${s.id}" },
             ) { idx, song ->
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
                     NcmDetailSongRow(
                         song = song,
                         index = idx,
@@ -1168,6 +1224,7 @@ fun UserDetailScreen(
             ) { _, pl ->
                 FluentCard(
                     modifier = Modifier
+                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     onClick = { onOpenPlaylist(pl) },

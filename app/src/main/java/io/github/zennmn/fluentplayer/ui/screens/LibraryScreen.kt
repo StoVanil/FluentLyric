@@ -70,6 +70,7 @@ import io.github.zennmn.fluentplayer.ui.components.FluentTextField
 import io.github.zennmn.fluentplayer.ui.components.HeroBannerMode
 import io.github.zennmn.fluentplayer.BuildConfig
 import io.github.zennmn.fluentplayer.ui.components.LocalMotionCurvePreset
+import io.github.zennmn.fluentplayer.ui.components.androidNativeTabTransition
 import io.github.zennmn.fluentplayer.ui.components.fluentCardReveal
 import io.github.zennmn.fluentplayer.ui.components.fluentCrossfadeTransition
 import io.github.zennmn.fluentplayer.ui.components.rememberGridScrollVelocity
@@ -279,7 +280,7 @@ fun LibraryScreen(
             val curvePreset = LocalMotionCurvePreset.current
             AnimatedContent(
                 targetState = effectiveColumns,
-                transitionSpec = { fluentCrossfadeTransition(preset = curvePreset) },
+                transitionSpec = { androidNativeTabTransition() },
                 modifier = Modifier.fillMaxSize(),
                 label = "libraryColumnsMode",
             ) { cols ->

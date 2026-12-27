@@ -44,4 +44,34 @@ class PlaybackStateStoreTest {
         assertEquals(845, newIdx)
         assertEquals("t-845", trimmed[newIdx].id)
     }
+
+    @Test
+    fun localLibraryCodec_roundTripsAndFiltersDemoAndNcmTracks() {
+        val local1 = TrackItem(
+            id = "loc-1",
+            uriString = "content://media/external/audio/media/42",
+            metadata = AudioMetadata(
+                fileName = "Lilypads.flac",
+                containerFormat = "FLAC",
+                title = "Lilypads",
+                artist = "aethoro",
+                album = "sketchbook.",
+                durationMs = 209_000L,
+                sampleRateHz = 44_100,
+                bitrateBps = 960_000L,
+            ),
+        )
+        val demo = TrackItem(id = "demo", uriString = "asset:///demo_song.wav", isDemo = true)
+        val ncm = track(101)
+        val encoded = LocalLibraryCodec.encode(listOf(local1, demo, ncm))
+        val decoded = LocalLibraryCodec.decode(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals("loc-1", decoded[0].id)
+        assertEquals("content://media/external/audio/media/42", decoded[0].uriString)
+        assertEquals("Lilypads", decoded[0].metadata.title)
+        assertEquals("aethoro", decoded[0].metadata.artist)
+        assertEquals("sketchbook.", decoded[0].metadata.album)
+        assertEquals(44_100, decoded[0].metadata.sampleRateHz)
+        assertEquals(209_000L, decoded[0].metadata.durationMs)
+    }
 }

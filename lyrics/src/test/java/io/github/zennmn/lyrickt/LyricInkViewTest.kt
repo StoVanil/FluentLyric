@@ -456,4 +456,16 @@ class LyricInkViewTest {
         val center = sum / totalAlpha
         return sqrt(squares / totalAlpha - center * center)
     }
+
+    @Test
+    fun resolveEffectiveLyricWeight_clampsOffsetsAndPreservesExplicitWeights() {
+        assertEquals(700, resolveEffectiveLyricWeight(baseWeight = 700, customWeight = 0))
+        assertEquals(600, resolveEffectiveLyricWeight(baseWeight = 700, customWeight = -100))
+        assertEquals(500, resolveEffectiveLyricWeight(baseWeight = 700, customWeight = -200))
+        assertEquals(800, resolveEffectiveLyricWeight(baseWeight = 700, customWeight = 100))
+        assertEquals(900, resolveEffectiveLyricWeight(baseWeight = 700, customWeight = 200))
+        assertEquals(800, resolveEffectiveLyricWeight(baseWeight = 500, customWeight = 800))
+        assertEquals(100, resolveEffectiveLyricWeight(baseWeight = 400, customWeight = -400))
+        assertEquals(1000, resolveEffectiveLyricWeight(baseWeight = 700, customWeight = 2000))
+    }
 }

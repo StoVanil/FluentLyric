@@ -118,6 +118,7 @@ import io.github.zennmn.fluentplayer.ui.components.PlayerBackgroundMode
 import io.github.zennmn.fluentplayer.ui.components.PlayerControlsStyle
 import io.github.zennmn.fluentplayer.ui.components.PlayerLayoutStyle
 import io.github.zennmn.fluentplayer.ui.components.androidNativeDetailTransition
+import io.github.zennmn.fluentplayer.ui.components.androidNativeTabTransition
 import io.github.zennmn.fluentplayer.ui.components.fluentDrillTransition
 import io.github.zennmn.fluentplayer.ui.components.profile
 import io.github.zennmn.fluentplayer.ui.components.rememberFluentHeroCollapseState
@@ -240,23 +241,30 @@ fun SettingsScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(bottom = bottomPad),
                 ) {
-                    SettingsCategoryDetail(
-                        category = activeCategory,
-                        state = state,
-                        viewModel = viewModel,
-                        onOpenCustomizeButtons = onOpenCustomizeButtons,
-                        onOpenNcmLogin = onOpenNcmLogin,
-                        onOpenVipLogin = onOpenVipLogin,
-                        onOpenAbout = onOpenAbout,
-                        onOpenDownloads = onOpenDownloads,
-                        onOpenSleepTimer = onOpenSleepTimer,
-                        onOpenListeningStats = onOpenListeningStats,
-                        onExportBackup = onExportBackup,
-                        onImportBackup = onImportBackup,
-                        onImportScriptSource = onImportScriptSource,
-                        onPickHeroImage = onPickHeroImage,
-                        onOpenErrorLogSheet = onOpenErrorLogSheet,
-                    )
+                    AnimatedContent(
+                        targetState = activeCategory,
+                        transitionSpec = { androidNativeTabTransition() },
+                        contentKey = { it.id },
+                        label = "wideSettingsTab",
+                    ) { cat ->
+                        SettingsCategoryDetail(
+                            category = cat,
+                            state = state,
+                            viewModel = viewModel,
+                            onOpenCustomizeButtons = onOpenCustomizeButtons,
+                            onOpenNcmLogin = onOpenNcmLogin,
+                            onOpenVipLogin = onOpenVipLogin,
+                            onOpenAbout = onOpenAbout,
+                            onOpenDownloads = onOpenDownloads,
+                            onOpenSleepTimer = onOpenSleepTimer,
+                            onOpenListeningStats = onOpenListeningStats,
+                            onExportBackup = onExportBackup,
+                            onImportBackup = onImportBackup,
+                            onImportScriptSource = onImportScriptSource,
+                            onPickHeroImage = onPickHeroImage,
+                            onOpenErrorLogSheet = onOpenErrorLogSheet,
+                        )
+                    }
                 }
             }
         }
@@ -967,8 +975,14 @@ private fun LyricsCategorySection(
                         onChange = { viewModel.setLyricOffsetMs((it / 50f).toLong() * 50L) },
                     )
                     FluentText("歌词字重偏移", style = FluentTheme.typography.caption, color = colors.textSecondary)
-                    val weights = listOf(-100 to "纤细", 0 to "默认", 100 to "加粗", 200 to "特粗")
-                    val wIdx = weights.indexOfFirst { it.first == state.lyricFontWeight }.takeIf { it >= 0 } ?: 1
+                    val weights = listOf(-200 to "纤细", 0 to "默认", 100 to "加粗", 200 to "特粗")
+                    val wIdx = when (state.lyricFontWeight) {
+                        -200, -100 -> 0
+                        0 -> 1
+                        100 -> 2
+                        200 -> 3
+                        else -> 1
+                    }
                     FluentPivotTabs(
                         tabs = weights.map { it.second },
                         selectedIndex = wIdx,
@@ -1646,6 +1660,27 @@ private fun PlaybackStorageSection(
                         )
                     }
                     FluentIcon(imageVector = FluentIcons.ChevronRight, contentDescription = null, tint = colors.textTertiary, modifier = Modifier.size(16.dp))
+                }
+                FluentDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FluentText("媒体预加载策略", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                    val preloadModes = io.github.zennmn.fluentplayer.core.PreloadMode.entries
+                    FluentPivotTabs(
+                        tabs = preloadModes.map { it.label },
+                        selectedIndex = preloadModes.indexOf(state.preloadMode).coerceAtLeast(0),
+                        onSelect = { viewModel.setPreloadMode(preloadModes[it]) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    FluentText(
+                        text = state.preloadMode.description,
+                        style = FluentTheme.typography.badge,
+                        color = colors.textSecondary,
+                    )
                 }
             }
         }

@@ -260,53 +260,52 @@ fun IntegratedPortraitPlayerBody(
             )
         }
 
-        // Layer 1: Lyrics surface smoothly glides up & fades in
-        if (styleMorphClamped > 0.01f) {
-            val effectiveTopObsPx = topBarHeightPx * chromeAlpha
-            val effectiveBotObsPx = (bottomDockHeightPx + songInfoHeightPx).toFloat() * chromeAlpha
-            val lyricAlpha = meiloXLyricsAlpha(styleMorphClamped)
-            val lyricShiftY = meiloXLyricsTranslationY(styleMorph, with(density) { 28.dp.toPx() })
-            LyricsSurface(
-                viewModel = viewModel,
-                hasLyrics = state.preparedLyric != null,
-                lyricVersion = state.lyricVersion,
-                preparedSong = state.preparedLyric,
-                protectedPhrases = state.protectedPhrases,
-                showTranslation = state.showTranslation,
-                showPronunciation = state.showPronunciation,
-                distanceBlur = state.distanceBlur,
-                lightweightMode = state.lightweightMode,
-                topInsetPx = effectiveTopObsPx.toInt(),
-                topObstructionPx = effectiveTopObsPx,
-                bottomObstructionPx = effectiveBotObsPx,
-                focusCenterRatio = state.lyricFocusCenterRatio,
-                typography = lyricTypography,
-                fontWeight = state.lyricFontWeight,
-                blurRadiusOffsetPx = state.lyricBlurOffsetPx,
-                lyricOffsetMs = state.lyricOffsetMs,
-                acrylicEnabled = state.acrylicEnabled,
-                acrylicEdgeColor = darkBase,
-                lyricBlendMode = state.lyricBlendMode,
-                blendSeedColor = seedColor,
-                backdropLuminance = effectiveBackdropLuminance,
-                hazeState = hazeState,
-                onSingleTapLyrics = {
-                    if (pureMode) onSingleTapInPure()
-                    else onSwitchLayout(PlayerLayoutStyle.MINIMAL_COVER)
+        // Layer 1: Always-mounted Lyrics surface (eliminates cold-inflate lag when toggling Minimal Cover ↔ Lyrics)
+        val effectiveTopObsPx = topBarHeightPx * chromeAlpha
+        val effectiveBotObsPx = (bottomDockHeightPx + songInfoHeightPx).toFloat() * chromeAlpha
+        val lyricAlpha = meiloXLyricsAlpha(styleMorphClamped)
+        val lyricShiftY = meiloXLyricsTranslationY(styleMorph, with(density) { 28.dp.toPx() })
+        LyricsSurface(
+            viewModel = viewModel,
+            hasLyrics = state.preparedLyric != null,
+            lyricVersion = state.lyricVersion,
+            preparedSong = state.preparedLyric,
+            protectedPhrases = state.protectedPhrases,
+            showTranslation = state.showTranslation,
+            showPronunciation = state.showPronunciation,
+            distanceBlur = state.distanceBlur,
+            lightweightMode = state.lightweightMode,
+            topInsetPx = effectiveTopObsPx.toInt(),
+            topObstructionPx = effectiveTopObsPx,
+            bottomObstructionPx = effectiveBotObsPx,
+            focusCenterRatio = state.lyricFocusCenterRatio,
+            typography = lyricTypography,
+            fontWeight = state.lyricFontWeight,
+            blurRadiusOffsetPx = state.lyricBlurOffsetPx,
+            lyricOffsetMs = state.lyricOffsetMs,
+            acrylicEnabled = state.acrylicEnabled,
+            acrylicEdgeColor = darkBase,
+            lyricBlendMode = state.lyricBlendMode,
+            blendSeedColor = seedColor,
+            backdropLuminance = effectiveBackdropLuminance,
+            hazeState = hazeState,
+            onSingleTapLyrics = {
+                if (styleMorphClamped < 0.05f) return@LyricsSurface
+                if (pureMode) onSingleTapInPure()
+                else onSwitchLayout(PlayerLayoutStyle.MINIMAL_COVER)
+            },
+            onUserScrollLyrics = onUserScrollLyrics,
+            onCopyLyricLine = onCopyLyricLine,
+            onSearchOnlineLyrics = onOpenOnlineLyrics,
+            onImportLyrics = onImportLyrics,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp)
+                .graphicsLayer {
+                    alpha = lyricAlpha
+                    translationY = lyricShiftY
                 },
-                onUserScrollLyrics = onUserScrollLyrics,
-                onCopyLyricLine = onCopyLyricLine,
-                onSearchOnlineLyrics = onOpenOnlineLyrics,
-                onImportLyrics = onImportLyrics,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp)
-                    .graphicsLayer {
-                        alpha = lyricAlpha
-                        translationY = lyricShiftY
-                    },
-            )
-        }
+        )
 
         // Layer 2: Unified top & bottom gradient shadows behind controls and metadata (aligned across Styles 2 & 3)
         if (chromeAlpha > 0.01f) {

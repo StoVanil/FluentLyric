@@ -1589,7 +1589,7 @@ private fun MainTabContent(
     AnimatedContent(
         targetState = selectedTab,
         transitionSpec = { androidNativeTabTransition() },
-        modifier = modifier,
+        modifier = modifier.background(FluentTheme.colors.micaBase),
         label = "mainTabContent",
     ) { tab ->
         when (tab) {

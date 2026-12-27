@@ -749,6 +749,24 @@ object PlaybackSessionHost {
         val songId = track.ncmSongId
         val quality = syncedNcmQuality
         val scopeTag = syncedAccountScopeTag
+        val prebufferedFile = if (songId != null) {
+            io.github.zennmn.fluentplayer.core.PreloadManager.getPrebufferedFile(appCtx, songId, quality)
+        } else null
+        if (prebufferedFile != null) {
+            val item = MediaItem.Builder()
+                .setUri(Uri.fromFile(prebufferedFile))
+                .setMediaId(track.id)
+                .setMediaMetadata(metaBuilder.build())
+                .build()
+            player.setMediaItem(item)
+            player.prepare()
+            player.setPlaybackSpeed(syncedPlaybackSpeed)
+            player.playWhenReady = true
+            player.play()
+            mainHandler.post { onExternalQueueChanged?.invoke(nextQueue, track.id) }
+            prefetchUpcomingNcmUrls(appCtx, maxAhead = 2)
+            return
+        }
         val cachedUrl = urlPrefetchCache.getValid(songId, quality, scopeTag)
         if (cachedUrl != null && cachedUrl.url.isNotBlank()) {
             val item = MediaItem.Builder()

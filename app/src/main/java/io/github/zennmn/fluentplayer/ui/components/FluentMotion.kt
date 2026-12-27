@@ -608,14 +608,16 @@ fun computeXProfileHeaderMetrics(
 }
 
 /**
- * Material 3 / Android native FadeThrough tab transition (clean, crisp, no sideways jump).
+ * Material 3 / Android native strict segmented FadeThrough tab transition:
+ * outgoing fades completely to 0 within 90ms, waits a 20ms clear gap, then incoming
+ * fades in + gently scales (0.96 -> 1.0) so frames NEVER overlap.
  */
 fun androidNativeTabTransition(): ContentTransform =
     (
-        fadeIn(animationSpec = tween(durationMillis = 210, delayMillis = 90, easing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f))) +
+        fadeIn(animationSpec = tween(durationMillis = 180, delayMillis = 110, easing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f))) +
             scaleIn(
-                initialScale = 0.94f,
-                animationSpec = tween(durationMillis = 210, delayMillis = 90, easing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)),
+                initialScale = 0.96f,
+                animationSpec = tween(durationMillis = 180, delayMillis = 110, easing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)),
             )
         ) togetherWith fadeOut(
         animationSpec = tween(durationMillis = 90, easing = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)),
@@ -1067,22 +1069,31 @@ fun AnimatedPlayPauseIcon(
     var displayedPlaying by remember { mutableStateOf(isPlaying) }
     val scale = remember { Animatable(1f) }
     LaunchedEffect(isPlaying) {
-        if (isPlaying != displayedPlaying) {
-            scale.animateTo(
-                targetValue = MeiloXMotionConstants.PlayIconMidScale,
-                animationSpec = tween(
-                    durationMillis = MeiloXMotionConstants.PlayIconShrinkMs,
-                    easing = MeiloXMotionConstants.EaseOutQuad,
-                ),
-            )
+        try {
+            if (isPlaying != displayedPlaying) {
+                scale.animateTo(
+                    targetValue = MeiloXMotionConstants.PlayIconMidScale,
+                    animationSpec = tween(
+                        durationMillis = MeiloXMotionConstants.PlayIconShrinkMs,
+                        easing = MeiloXMotionConstants.EaseOutQuad,
+                    ),
+                )
+                displayedPlaying = isPlaying
+            }
+            if (scale.value < 0.999f) {
+                scale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = MeiloXMotionConstants.PlayIconGrowMs,
+                        easing = MeiloXMotionConstants.EaseOutQuad,
+                    ),
+                )
+            }
+        } finally {
             displayedPlaying = isPlaying
-            scale.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = MeiloXMotionConstants.PlayIconGrowMs,
-                    easing = MeiloXMotionConstants.EaseOutQuad,
-                ),
-            )
+            if (scale.value < 0.999f) {
+                scale.snapTo(1f)
+            }
         }
     }
     FluentIcon(

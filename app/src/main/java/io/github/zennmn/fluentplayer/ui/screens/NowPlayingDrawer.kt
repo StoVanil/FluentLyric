@@ -642,17 +642,19 @@ fun NowPlayingDrawer(
                 .clip(shellShape),
         ) {
             // Shell Layer 1: Exact FluentMiniPlayerBar visual parity (Acrylic + 2.5dp top progress bar + Column layout)
+            // Border & top highlight fade out sharply across p=0..0.16 so no white ring ever flashes mid-expand.
             if (sheetFrame.progress < 0.999f && !isClosingDrag) {
+                val shellBorderAlpha = (1f - expandProgress * 6f).coerceIn(0f, 1f) * sheetFrame.miniContentAlpha
                 FluentAcrylicSurface(
                     acrylicEnabled = state.acrylicEnabled,
                     hazeState = miniHazeState,
                     blurTarget = miniBlurTarget,
                     blurRadius = 28.dp,
                     shape = shellShape,
-                    borderColor = miniBorderColor.copy(alpha = sheetFrame.miniContentAlpha),
-                    borderWidth = 1.dp,
+                    borderColor = if (shellBorderAlpha > 0.01f) miniBorderColor.copy(alpha = shellBorderAlpha) else null,
+                    borderWidth = if (shellBorderAlpha > 0.01f) 1.dp else 0.dp,
                     ambientColor = state.artworkSeedColor ?: FluentTheme.colors.accent,
-                    showTopHighlight = sheetFrame.miniContentAlpha > 0.05f,
+                    showTopHighlight = expandProgress < 0.06f && sheetFrame.miniContentAlpha > 0.25f,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (sheetFrame.miniContentAlpha > 0.01f) {
@@ -822,6 +824,51 @@ fun NowPlayingDrawer(
                         } else {
                             val leftWeight = if (windowInfo.isShortHeight) 0.46f else 0.44f
                             val rightWeight = 1f - leftWeight
+                            val splitStatusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                            val splitTopPadDp = splitStatusTopDp + if (windowInfo.isShortHeight) 48.dp else 56.dp
+                            val splitPadHDp = if (windowInfo.isShortHeight) 16.dp else 24.dp
+                            val splitPadVDp = if (windowInfo.isShortHeight) 8.dp else 16.dp
+                            val splitArtScale by animateFloatAsState(
+                                targetValue = if (state.isPlaying) 1f else 0.88f,
+                                animationSpec = meiloXCoverPlaybackSpec(isPlaying = state.isPlaying, preset = curvePreset),
+                                label = "splitSharedArtScale",
+                            )
+                            val paneW = (containerW * leftWeight - splitPadHDp * 2f).coerceAtLeast(120.dp)
+                            val paneH = (containerH - splitTopPadDp - splitPadVDp * 2f).coerceAtLeast(180.dp)
+                            val estCoverSize = if (windowInfo.isShortHeight) {
+                                92.dp
+                            } else {
+                                minOf(paneW * 0.74f, paneH * 0.46f).coerceIn(140.dp, 320.dp)
+                            }
+                            val estCoverPx = with(density) { estCoverSize.toPx() }
+                            val estLeftPx = if (windowInfo.isShortHeight) {
+                                with(density) { splitPadHDp.toPx() }
+                            } else {
+                                with(density) { splitPadHDp.toPx() } + (with(density) { paneW.toPx() } - estCoverPx) * 0.5f
+                            }
+                            val estTopPx = if (windowInfo.isShortHeight) {
+                                with(density) { (splitTopPadDp + splitPadVDp).toPx() } + (with(density) { paneH.toPx() } - estCoverPx) * 0.30f
+                            } else {
+                                val controlsEstPx = with(density) { 210.dp.toPx() }
+                                val metaEstPx = with(density) { 88.dp.toPx() }
+                                val slack = (with(density) { paneH.toPx() } - estCoverPx - metaEstPx - controlsEstPx).coerceAtLeast(0f)
+                                with(density) { (splitTopPadDp + splitPadVDp).toPx() } + slack * 0.55f
+                            }
+                            val estSplitCoverRect = meiloXArtworkVisualFrame(
+                                MorphRect(
+                                    left = estLeftPx,
+                                    top = estTopPx,
+                                    width = estCoverPx,
+                                    height = estCoverPx,
+                                    cornerDp = if (windowInfo.isShortHeight) 10f else 12f,
+                                ),
+                                splitArtScale,
+                            )
+                            LaunchedEffect(estSplitCoverRect, sheetFrame.progress < 0.995f) {
+                                if (sheetFrame.progress < 0.995f) {
+                                    updateCoverMorphDirect(estSplitCoverRect)
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -1149,7 +1196,7 @@ fun NowPlayingDrawer(
                         )
                         val lyricsInfoOrigin = Offset(
                             x = with(density) { 78.dp.toPx() },
-                            y = with(density) { (topReserveDp + 10.dp).toPx() },
+                            y = with(density) { (topReserveDp + 12.dp).toPx() },
                         )
                         val infoOffset = meiloXSharedInfoOffset(albumInfoOrigin, lyricsInfoOrigin, tabMorph)
                         val metaLeftPx = infoOffset.x
@@ -1168,54 +1215,54 @@ fun NowPlayingDrawer(
                             )
                         }
 
-                        // Layer A: Lyrics surface glides up smoothly and strictly honors measured control bounds
-                        if (tabMorphClamped > 0.01f) {
-                            val lyricAlpha = meiloXLyricsAlpha(tabMorphClamped)
-                            val lyricShiftY = meiloXLyricsTranslationY(tabMorph, with(density) { 28.dp.toPx() })
-                            LyricsSurface(
-                                viewModel = viewModel,
-                                hasLyrics = state.preparedLyric != null,
-                                lyricVersion = state.lyricVersion,
-                                preparedSong = state.preparedLyric,
-                                protectedPhrases = state.protectedPhrases,
-                                showTranslation = state.showTranslation,
-                                showPronunciation = state.showPronunciation,
-                                distanceBlur = state.distanceBlur,
-                                lightweightMode = state.lightweightMode,
-                                topInsetPx = effectiveTopObsPx.roundToInt(),
-                                topObstructionPx = effectiveTopObsPx,
-                                bottomObstructionPx = effectiveBottomObsPx,
-                                focusCenterRatio = state.lyricFocusCenterRatio,
-                                typography = lyricTypography,
-                                fontWeight = state.lyricFontWeight,
-                                blurRadiusOffsetPx = state.lyricBlurOffsetPx,
-                                lyricOffsetMs = state.lyricOffsetMs,
-                                acrylicEnabled = state.acrylicEnabled,
-                                acrylicEdgeColor = darkBase,
-                                lyricBlendMode = state.lyricBlendMode,
-                                blendSeedColor = seed,
-                                backdropLuminance = effectiveBackdropLuminance,
-                                hazeState = playerHazeState,
-                                onSingleTapLyrics = {
-                                    if (pureMode) {
-                                        onSingleTapInPure()
-                                    } else {
-                                        onChangeTab(0)
-                                    }
+                        // Layer A: Always-mounted Lyrics surface (eliminates cold-inflate lag on Album ↔ Lyrics switch)
+                        val lyricAlpha = meiloXLyricsAlpha(tabMorphClamped)
+                        val lyricShiftY = meiloXLyricsTranslationY(tabMorph, with(density) { 28.dp.toPx() })
+                        LyricsSurface(
+                            viewModel = viewModel,
+                            hasLyrics = state.preparedLyric != null,
+                            lyricVersion = state.lyricVersion,
+                            preparedSong = state.preparedLyric,
+                            protectedPhrases = state.protectedPhrases,
+                            showTranslation = state.showTranslation,
+                            showPronunciation = state.showPronunciation,
+                            distanceBlur = state.distanceBlur,
+                            lightweightMode = state.lightweightMode,
+                            topInsetPx = effectiveTopObsPx.roundToInt(),
+                            topObstructionPx = effectiveTopObsPx,
+                            bottomObstructionPx = effectiveBottomObsPx,
+                            focusCenterRatio = state.lyricFocusCenterRatio,
+                            typography = lyricTypography,
+                            fontWeight = state.lyricFontWeight,
+                            blurRadiusOffsetPx = state.lyricBlurOffsetPx,
+                            lyricOffsetMs = state.lyricOffsetMs,
+                            acrylicEnabled = state.acrylicEnabled,
+                            acrylicEdgeColor = darkBase,
+                            lyricBlendMode = state.lyricBlendMode,
+                            blendSeedColor = seed,
+                            backdropLuminance = effectiveBackdropLuminance,
+                            hazeState = playerHazeState,
+                            onSingleTapLyrics = {
+                                if (tabMorphClamped < 0.05f) return@LyricsSurface
+                                if (pureMode) {
+                                    onSingleTapInPure()
+                                } else {
+                                    onChangeTab(0)
+                                }
+                            },
+                            onUserScrollLyrics = onUserScrollInPure,
+                            onCopyLyricLine = { primary, trans -> viewModel.copyLyricLine(context, primary, trans) },
+                            onSearchOnlineLyrics = onOpenOnlineLyrics,
+                            onImportLyrics = onImportLyrics,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    alpha = lyricAlpha
+                                    translationY = lyricShiftY
                                 },
-                                onUserScrollLyrics = onUserScrollInPure,
-                                onCopyLyricLine = { primary, trans -> viewModel.copyLyricLine(context, primary, trans) },
-                                onSearchOnlineLyrics = onOpenOnlineLyrics,
-                                onImportLyrics = onImportLyrics,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        alpha = lyricAlpha
-                                        translationY = lyricShiftY
-                                    },
-                            )
-                        } else {
-                            // Drag surface allowing pull-down to dismiss in empty areas of Album View
+                        )
+                        if (tabMorphClamped <= 0.02f) {
+                            // Drag surface allowing pull-down to dismiss in empty areas of Album View (blocks invisible lyrics)
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -1223,7 +1270,7 @@ fun NowPlayingDrawer(
                             )
                         }
 
-                        val useLyricsHeaderCarousel = activeTab == 1 && tabMorphClamped > 0.96f && !hideMorphArtwork && chromeAlpha > 0.96f
+                        val useLyricsHeaderCarousel = activeTab == 1 && tabMorphClamped > 0.99f && !hideMorphArtwork && chromeAlpha > 0.96f
                         val prevQueueIdx = state.queue.peekPreviousIndex()
                         val nextQueueIdx = state.queue.peekNextIndex(autoAdvance = false)
                         val prevHeaderTrack = state.queue.items.getOrNull(prevQueueIdx)
@@ -1371,12 +1418,12 @@ fun NowPlayingDrawer(
                             }
                         }
 
-                        // Layer C: SINGLE shared Track Metadata + Actions morphing from below-cover to inside Lyrics Header
+                        // Layer C: SINGLE shared Track Metadata + Actions morphing via GPU scale (zero text reflow jump!)
                         val metaAlpha = if (useLyricsHeaderCarousel) 0f else (if (hideMorphArtwork && miniTitleRect != null) 0f else 1f) * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
                         if (metaAlpha > 0.01f) {
                             val metaWidthDp = with(density) { metaWidthPx.toDp() }
-                            val titleSizeSp = titleSizeSpFloat.sp
-                            val artistSizeSp = artistSizeSpFloat.sp
+                            val metaScale = 1f + (15f / 22f - 1f) * tabMorphClamped
+                            val albumSuffixAlpha = (1f - tabMorphClamped * 2.5f).coerceIn(0f, 1f)
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(metaLeftPx.roundToInt(), metaTopPx.roundToInt()) }
@@ -1401,17 +1448,19 @@ fun NowPlayingDrawer(
                                     onAction = dispatchAction,
                                     onOpenArtist = onOpenArtist,
                                     onOpenAlbum = onOpenAlbum,
-                                    compact = tabMorphClamped > 0.5f,
-                                    titleSizeOverride = titleSizeSp,
-                                    artistSizeOverride = artistSizeSp,
-                                    hideAlbumAndBadges = tabMorphClamped > 0.4f,
+                                    compact = false,
+                                    titleSizeOverride = 22.sp,
+                                    artistSizeOverride = 14.sp,
+                                    hideAlbumAndBadges = false,
+                                    textScaleOverride = metaScale,
+                                    albumSuffixAlpha = albumSuffixAlpha,
                                 )
                             }
                         }
 
                         // Layer D: SINGLE shared artwork morphing seamlessly between centered Cover & top-left 42dp slot
                         val coverAlpha = if (useLyricsHeaderCarousel) 0f else (if (hideMorphArtwork) 0f else 1f) * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
-                        if (activeTab == 0 && tabMorphClamped < 0.04f) {
+                        if (activeTab == 0 && tabMorphClamped < 0.01f) {
                             Box(
                                 modifier = Modifier
                                     .offset { IntOffset(albumRect.left.roundToInt(), albumRect.top.roundToInt()) }
@@ -1621,9 +1670,26 @@ fun NowPlayingDrawer(
         // Continuous pixel-exact shared-element Cover + Bloom + Title flying between MiniPlayer & NowPlaying
         val flyingArtworkRect = activeSourceArtwork
         if (hideMorphArtwork && flyingArtworkRect != null) {
-            val fallbackSizePx = with(density) { minOf(containerW * 0.68f, containerH * 0.34f).toPx() }
-            val fallbackLeft = (containerWPx - fallbackSizePx) * 0.5f
-            val fallbackTop = with(density) { 128.dp.toPx() }
+            val fallbackSizePx = if (isSplit) {
+                val leftW = if (windowInfo.isShortHeight) 0.46f else 0.44f
+                with(density) {
+                    if (windowInfo.isShortHeight) 92.dp.toPx()
+                    else minOf(containerW * leftW * 0.74f, containerH * 0.46f).coerceIn(140.dp, 320.dp).toPx()
+                }
+            } else {
+                with(density) { minOf(containerW * 0.68f, containerH * 0.34f).toPx() }
+            }
+            val fallbackLeft = if (isSplit) {
+                val leftW = if (windowInfo.isShortHeight) 0.46f else 0.44f
+                (containerWPx * leftW - fallbackSizePx) * 0.5f
+            } else {
+                (containerWPx - fallbackSizePx) * 0.5f
+            }
+            val fallbackTop = if (isSplit) {
+                (screenHeightPx - fallbackSizePx) * 0.36f
+            } else {
+                with(density) { 128.dp.toPx() }
+            }
             val startCover = normalizeRootRectToLocal(
                 left = flyingArtworkRect.left,
                 top = flyingArtworkRect.top,
@@ -2836,6 +2902,8 @@ private fun TrackMetaBlock(
     titleSizeOverride: TextUnit = TextUnit.Unspecified,
     artistSizeOverride: TextUnit = TextUnit.Unspecified,
     hideAlbumAndBadges: Boolean = false,
+    textScaleOverride: Float = 1f,
+    albumSuffixAlpha: Float = 1f,
 ) {
     val currentTrack = state.queue.currentTrack
     val titleStyle = (if (compact) FluentTheme.typography.title else FluentTheme.typography.titleLarge).let {
@@ -2859,7 +2927,15 @@ private fun TrackMetaBlock(
                     (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
                         (fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 3 })
                 },
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .graphicsLayer {
+                        if (textScaleOverride != 1f) {
+                            scaleX = textScaleOverride
+                            scaleY = textScaleOverride
+                            transformOrigin = TransformOrigin(0f, 0f)
+                        }
+                    },
                 label = "trackMetaSwap",
             ) { _ ->
                 Column(
@@ -2885,22 +2961,22 @@ private fun TrackMetaBlock(
                                 .clip(RoundedCornerShape(4.dp))
                                 .clickable(enabled = currentTrack != null) { onOpenArtist() },
                         )
-                        if (!hideAlbumAndBadges && currentTrack != null && currentTrack.metadata.album.isNotBlank()) {
+                        if (!hideAlbumAndBadges && albumSuffixAlpha > 0.01f && currentTrack != null && currentTrack.metadata.album.isNotBlank()) {
                             FluentText(
                                 text = " — ",
                                 style = artistStyle,
-                                color = Color.White.copy(alpha = 0.50f),
+                                color = Color.White.copy(alpha = 0.50f * albumSuffixAlpha),
                             )
                             FluentText(
                                 text = currentTrack.metadata.album,
                                 style = artistStyle,
-                                color = Color.White.copy(alpha = 0.68f),
+                                color = Color.White.copy(alpha = 0.68f * albumSuffixAlpha),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .weight(1f, fill = false)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .clickable { onOpenAlbum() },
+                                    .clickable(enabled = albumSuffixAlpha > 0.2f) { onOpenAlbum() },
                             )
                         }
                     }

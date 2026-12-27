@@ -38,6 +38,19 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+/**
+ * Resolves the effective Android Typeface weight (100..1000) from a base style weight
+ * and user customization (`0` = default, `-400..300` = relative offset, otherwise explicit weight).
+ */
+internal fun resolveEffectiveLyricWeight(baseWeight: Int, customWeight: Int): Int {
+    val resolved = when {
+        customWeight == 0 -> baseWeight
+        customWeight in -400..300 -> baseWeight + customWeight
+        else -> customWeight
+    }
+    return resolved.coerceIn(100, 1000)
+}
+
 /** Draws a lyric group with a sweep for each timed text layer of each voice. */
 internal class LyricInkView(
     context: Context,
@@ -846,12 +859,12 @@ internal class LyricInkView(
 
     private fun lyricPaint(size: Float, weight: Int, customize: Boolean = true): TextPaint {
         val custom = if (customize) lyricFontWeight else 0
-        val actualWeight = if (custom == 0) weight else custom
+        val actualWeight = resolveEffectiveLyricWeight(weight, custom)
         return TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             color = Color.WHITE
             textSize = sp(size)
             typeface = theme.typeface(context, size, actualWeight, exactWeight = custom != 0)
-                ?: if (Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.DEFAULT, actualWeight, false)
+                ?: if (Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.DEFAULT, actualWeight.coerceIn(1, 1000), false)
             else Typeface.create(if (actualWeight in 500..699) "sans-serif-medium" else "sans-serif",
                 if (actualWeight >= 700) Typeface.BOLD else Typeface.NORMAL)
         }

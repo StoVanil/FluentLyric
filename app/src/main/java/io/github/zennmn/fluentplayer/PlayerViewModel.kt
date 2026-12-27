@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
@@ -47,8 +48,13 @@ import io.github.zennmn.fluentplayer.core.DownloadStatus
 import io.github.zennmn.fluentplayer.core.DownloadedSongRecord
 import io.github.zennmn.fluentplayer.core.ListeningStatsSnapshot
 import io.github.zennmn.fluentplayer.core.ListeningStatsStore
+import io.github.zennmn.fluentplayer.core.LocalLibraryStore
 import io.github.zennmn.fluentplayer.core.PlaybackStateStore
+import io.github.zennmn.fluentplayer.core.PreloadManager
+import io.github.zennmn.fluentplayer.core.PreloadMode
 import io.github.zennmn.fluentplayer.core.StorageUsageSummary
+import io.github.zennmn.fluentplayer.core.policy
+import io.github.zennmn.fluentplayer.core.selectPreloadTargets
 import io.github.zennmn.fluentplayer.core.dsp.ViperDspConfig
 import io.github.zennmn.fluentplayer.core.dsp.ViperDspPreset
 import io.github.zennmn.fluentplayer.core.dsp.ViperDspStore
@@ -79,6 +85,7 @@ import io.github.zennmn.fluentplayer.core.ncm.NcmYrcParser
 import io.github.zennmn.lyrickt.LyricBlendMode
 import io.github.zennmn.lyrickt.LyricSong
 import io.github.zennmn.lyrickt.NativeLyricsView
+import kotlinx.coroutines.ensureActive
 import java.net.HttpURLConnection
 import java.net.URL
 import io.github.zennmn.fluentplayer.core.AudioMetadata
@@ -174,6 +181,7 @@ data class PlayerUiState(
     val playerLayoutStyle: PlayerLayoutStyle = PlayerLayoutStyle.CLASSIC_FLUENT,
     val motionCurvePreset: MotionCurvePreset = MotionCurvePreset.FLUENT_2,
     val rememberPlaybackProgress: Boolean = true,
+    val preloadMode: PreloadMode = PreloadMode.BALANCED,
     val viperConfig: ViperDspConfig = ViperDspConfig(),
     val songListDoubleColumn: Boolean = false,
     val playlistDoubleColumn: Boolean = true,
@@ -303,6 +311,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     )
     private val localAccountStore = LocalAccountStore(application)
     private val playbackStateStore = PlaybackStateStore(application)
+    private val localLibraryStore = LocalLibraryStore(application)
     private val viperDspStore = ViperDspStore(application)
     private val listeningStatsStore = ListeningStatsStore(application)
     private val downloadStore = DownloadManagerStore(application)
@@ -375,6 +384,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 it.id == prefs.getString("motion_curve_preset", MotionCurvePreset.FLUENT_2.id)
             } ?: MotionCurvePreset.FLUENT_2,
             rememberPlaybackProgress = prefs.getBoolean("remember_playback_progress", true),
+            preloadMode = PreloadMode.fromId(prefs.getString("preload_mode", PreloadMode.BALANCED.id)),
             viperConfig = viperDspStore.load(),
             lyricFontSizeOffsetSp = prefs.getFloat("lyric_font_size_offset_sp", 0f).coerceIn(-6f, 12f),
             lyricLineSpacingOffsetDp = prefs.getFloat("lyric_line_spacing_offset_dp", 0f).coerceIn(-8f, 16f),
@@ -635,6 +645,25 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         player.addListener(playerListener)
 
         startTicker()
+        val persistedLocalLib = localLibraryStore.load()
+        val savedForMerge = if (_uiState.value.rememberPlaybackProgress) playbackStateStore.load() else null
+        val recoveredFromQueue = savedForMerge?.toQueueState()?.items
+            ?.filter { !it.isDemo && it.ncmSongId == null && it.uriString.isNotBlank() }
+            .orEmpty()
+        val mergedLocalLib = run {
+            val seen = HashSet<String>()
+            buildList {
+                for (t in persistedLocalLib) if (seen.add(t.uriString)) add(t)
+                for (t in recoveredFromQueue) if (seen.add(t.uriString)) add(t)
+            }
+        }
+        if (mergedLocalLib.isNotEmpty()) {
+            _uiState.update { it.copy(localLibrary = mergedLocalLib) }
+            PlaybackSessionHost.syncedLocalLibrary = mergedLocalLib
+            if (mergedLocalLib.size > persistedLocalLib.size) {
+                viewModelScope.launch(Dispatchers.IO) { localLibraryStore.save(mergedLocalLib) }
+            }
+        }
         if (PlaybackSessionHost.hasActiveQueueSnapshot()) {
             val restoredQueue = PlaybackSessionHost.syncedQueue
             val restoredSpeed = PlaybackSessionHost.syncedPlaybackSpeed
@@ -757,12 +786,85 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun scheduleNextTrackPrefetch(dur: Long) {
-        // Proactively prefetch the next 2 NCM tracks shortly after STATE_READY
-        // so screen-off transitions hit the cache without waiting for the last 30s.
+        scheduleQueuePreload(delayMs = 1_200L)
+    }
+
+    fun setPreloadMode(mode: PreloadMode) {
+        prefs.edit().putString("preload_mode", mode.id).apply()
+        _uiState.update { it.copy(preloadMode = mode) }
+        showToast("预加载策略已切换为：${mode.label}")
+        scheduleQueuePreload(delayMs = 300L)
+    }
+
+    private fun persistLocalLibraryNow() {
+        val snapshot = _uiState.value.localLibrary
+        viewModelScope.launch(Dispatchers.IO) {
+            localLibraryStore.save(snapshot)
+        }
+    }
+
+    private fun scheduleQueuePreload(delayMs: Long = 800L) {
+        val st = _uiState.value
+        val q = st.queue
+        val policy = st.preloadMode.policy()
+        val targets = selectPreloadTargets(q, policy.prevCount, policy.nextCount)
+        if (targets.isEmpty()) return
+
+        val appCtx = getApplication<Application>()
+        val quality = st.ncmAudioQuality
+        val scopeTag = currentAccountScopeTag()
+        val canPrebufferAudio = policy.audioPrebufferCount > 0 &&
+            (!policy.audioWifiOnly || PreloadManager.isOnUnmeteredWifi(appCtx))
+        val prebufferBudget = policy.audioPrebufferCount
+
         prefetchJob?.cancel()
-        prefetchJob = PlaybackSessionHost.serviceScope.launch {
-            delay(1_500L)
-            PlaybackSessionHost.prefetchUpcomingNcmUrls(getApplication(), maxAhead = 2)
+        prefetchJob = PlaybackSessionHost.serviceScope.launch(Dispatchers.IO) {
+            if (delayMs > 0L) delay(delayMs)
+            var prebufferedCount = 0
+            for (tr in targets) {
+                ensureActive()
+                // 1. Preload artwork bitmap into two-tier cache
+                val artUrl = tr.artworkUrl
+                if (!artUrl.isNullOrBlank()) {
+                    runCatchingCancellable {
+                        ArtworkImageLoader.load(appCtx, artUrl, lowRes = false)
+                    }
+                }
+                // 2. Preload online lyrics into disk cache (if not already cached)
+                if (st.autoFetchOnlineLyrics && tr.metadata.title.isNotBlank() && lyricRepo.readCache(tr.metadata) == null) {
+                    runCatchingCancellable {
+                        lyricRepo.autoMatchBest(tr.metadata)
+                    }
+                }
+                // 3. Preload NCM audio URL & optional audio file prebuffer
+                val sid = tr.ncmSongId
+                if (sid != null) {
+                    var resolvedUrl = PlaybackSessionHost.urlPrefetchCache.getValid(sid, quality, scopeTag)?.url
+                    if (resolvedUrl.isNullOrBlank()) {
+                        val res = runCatchingCancellable { ncmClient.getSongUrl(sid, quality) }.getOrNull()
+                        if (res != null && res.url.isNotBlank()) {
+                            PlaybackSessionHost.urlPrefetchCache.put(sid, quality, scopeTag, res)
+                            resolvedUrl = res.url
+                        }
+                    }
+                    if (canPrebufferAudio && prebufferedCount < prebufferBudget && !resolvedUrl.isNullOrBlank()) {
+                        if (PreloadManager.getPrebufferedFile(appCtx, sid, quality) == null) {
+                            val saved = runCatchingCancellable {
+                                PreloadManager.prebufferAudioFile(
+                                    context = appCtx,
+                                    songId = sid,
+                                    quality = quality,
+                                    audioUrl = resolvedUrl,
+                                    maxTotalCacheBytes = policy.maxCacheBytes,
+                                )
+                            }.getOrNull()
+                            if (saved != null) prebufferedCount++
+                        } else {
+                            prebufferedCount++
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -817,30 +919,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun prefetchNextTrackIfNeeded() {
-        val st = _uiState.value
-        val q = st.queue
-        if (q.items.size <= 1 || q.repeatMode == RepeatMode.ONE) return
-        val nextIdx = q.peekNextIndex(autoAdvance = true)
-        val nextTrack = q.items.getOrNull(nextIdx) ?: return
-        val nextSongId = nextTrack.ncmSongId ?: return
-        val quality = st.ncmAudioQuality
-        val scopeTag = currentAccountScopeTag()
-        if (PlaybackSessionHost.urlPrefetchCache.getValid(nextSongId, quality, scopeTag) != null) return
-        if (prefetchTargetSongId == nextSongId && prefetchJob?.isActive == true) return
-        prefetchTargetSongId = nextSongId
-        prefetchJob?.cancel()
-        prefetchJob = PlaybackSessionHost.serviceScope.launch {
-            try {
-                val res = runCatchingCancellable { ncmClient.getSongUrl(nextSongId, quality) }.getOrNull()
-                if (res != null && res.url.isNotBlank()) {
-                    PlaybackSessionHost.urlPrefetchCache.put(nextSongId, quality, scopeTag, res)
-                }
-            } finally {
-                if (prefetchTargetSongId == nextSongId) {
-                    prefetchTargetSongId = null
-                }
-            }
-        }
+        scheduleQueuePreload(delayMs = 0L)
     }
 
     fun bindLyricsView(view: NativeLyricsView) {
@@ -927,6 +1006,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     queue = state.queue.addTracks(placeholders, selectFirstAdded = wasOnlyDemo),
                 )
             }
+            persistLocalLibraryNow()
+
+            // Persist SAF read grants so imported content:// URIs stay readable across app restarts.
+            withContext(Dispatchers.IO) {
+                for (uri in uris) {
+                    if (uri.scheme == "content") {
+                        runCatching {
+                            ctx.contentResolver.takePersistableUriPermission(
+                                uri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                            )
+                        }
+                    }
+                }
+            }
 
             val newTracks = withContext(Dispatchers.IO) {
                 placeholders.map { item ->
@@ -946,6 +1040,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 state.copy(queue = q, localLibrary = lib)
             }
+            persistLocalLibraryNow()
 
             if (wasOnlyDemo) {
                 playCurrentTrack(autoPlay = true)
@@ -979,6 +1074,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
             state.copy(localLibrary = state.localLibrary.filterNot { it.id == trackId })
         }
+        persistLocalLibraryNow()
         if (_uiState.value.queue.items.any { it.id == trackId }) {
             removeTrack(trackId)
         }
@@ -2038,10 +2134,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
-            // Fast synchronous path on prefetch hit: keeps foreground service & audio focus unbroken.
-            val prefetchedUrl = PlaybackSessionHost.urlPrefetchCache.getValid(songId, quality, scopeTag)
-            if (prefetchedUrl != null && prefetchedUrl.url.isNotBlank()) {
-                currentTrackUsedPrefetchedUrl = true
+            // Fast synchronous path on prebuffered file or prefetch URL hit: keeps service & audio focus unbroken.
+            val prebufferedFile = PreloadManager.getPrebufferedFile(getApplication(), songId, quality)
+            val prefetchedUrl = if (prebufferedFile == null) {
+                PlaybackSessionHost.urlPrefetchCache.getValid(songId, quality, scopeTag)
+            } else null
+            if (prebufferedFile != null || (prefetchedUrl != null && prefetchedUrl.url.isNotBlank())) {
+                currentTrackUsedPrefetchedUrl = prebufferedFile == null
                 if (prefetchedArtBytes != null && prefetchedArtBytes.isNotEmpty()) {
                     PlaybackSessionHost.cacheArtworkForMedia(track.id, prefetchedArtBytes)
                 }
@@ -2058,8 +2157,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 track.artworkUrl?.takeIf { it.isNotBlank() }?.let { url ->
                     runCatching { Uri.parse(url) }.getOrNull()?.let { itemMetaBuilder.setArtworkUri(it) }
                 }
+                val targetUri = if (prebufferedFile != null) Uri.fromFile(prebufferedFile).toString() else prefetchedUrl!!.url
                 val mediaItem = MediaItem.Builder()
-                    .setUri(prefetchedUrl.url)
+                    .setUri(targetUri)
                     .setMediaId(track.id)
                     .setMediaMetadata(itemMetaBuilder.build())
                     .build()
@@ -2069,8 +2169,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 player.playWhenReady = autoPlay
                 if (autoPlay) player.play()
                 val enrichedMeta = track.metadata.copy(
-                    containerFormat = prefetchedUrl.type.ifBlank { "MP3" },
-                    bitrateBps = if (prefetchedUrl.bitrateBps > 0L) prefetchedUrl.bitrateBps else track.metadata.bitrateBps,
+                    containerFormat = prefetchedUrl?.type?.ifBlank { "MP3" } ?: track.metadata.containerFormat.ifBlank { "MP3" },
+                    bitrateBps = if ((prefetchedUrl?.bitrateBps ?: 0L) > 0L) prefetchedUrl!!.bitrateBps else track.metadata.bitrateBps,
                 )
                 _uiState.update { st ->
                     st.copy(
@@ -2081,7 +2181,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 syncHostSnapshot()
-                if (prefetchedUrl.isTrial) {
+                if (prefetchedUrl?.isTrial == true) {
                     showToast("当前仅可试听片段（登录后可解锁完整版）")
                 }
                 updateActiveNcmArtworkAndLyrics(track)
@@ -3786,6 +3886,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 val synced = LocalMediaScanner.syncScannedLibrary(state.localLibrary, scanned)
                 state.copy(localLibrary = synced)
             }
+            persistLocalLibraryNow()
             showToast("已扫描到 ${scanned.size} 首本地音乐")
         }
     }
@@ -3932,6 +4033,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         showFirstLaunchMigrationPrompt = false,
+                        localLibrary = localLibraryStore.load().ifEmpty { it.localLibrary },
                         localFavorites = localAccountStore.loadFavorites(),
                         localHistory = localAccountStore.loadHistory(),
                         listeningStats = listeningStatsStore.loadSnapshot(),
