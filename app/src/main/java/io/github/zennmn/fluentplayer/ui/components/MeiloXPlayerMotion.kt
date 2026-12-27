@@ -52,9 +52,9 @@ object MeiloXMotionConstants {
     const val PlayerClosingMaxCornerDp = 24f
     const val PlayerClosingDragRangeFraction = 0.42f
 
-    const val LyricMorphDamping = 1.2f
+    const val LyricMorphDamping = 0.98f
     const val LyricMorphStiffness = 800f
-    const val LyricMorphVisibilityThreshold = 0.0001f
+    const val LyricMorphVisibilityThreshold = 0.001f
 
     const val CoverPlayDamping = 0.65f
     const val CoverPlayStiffness = 150f
@@ -90,8 +90,8 @@ fun meiloXEaseOutCubic(t: Float): Float {
  * Uses `easeInCubic(p / 0.99f)` so the mini surface remains solid early while stretching.
  */
 fun meiloXBackgroundAlpha(progress: Float): Float {
-    val norm = (progress / MeiloXMotionConstants.PlayerBackgroundHandoffEnd).coerceIn(0f, 1f)
-    return meiloXEaseInCubic(norm)
+    val t = (progress / 0.72f).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
 }
 
 /**
@@ -124,8 +124,8 @@ fun meiloXCoverBloomAlpha(progress: Float): Float {
 }
 
 /**
- * Smooth shell elevation curve: `0.dp` at both idle (`p = 0f`) and full screen (`p = 1f`),
- * peaking gently at `14.dp` mid-flight so frame 0 matches the idle MiniPlayer with zero pop.
+ * Shell elevation curve: `0.dp` throughout expansion (zero RenderNode outline ring on translucent shell),
+ * softly elevating up to `14.dp` only during pull-down dismiss drag.
  */
 fun meiloXShellElevationDp(
     progress: Float,
@@ -134,8 +134,7 @@ fun meiloXShellElevationDp(
 ): Float = if (isClosingDrag) {
     14f * (closingCornerDp / MeiloXMotionConstants.PlayerClosingMaxCornerDp).coerceIn(0f, 1f)
 } else {
-    val p = progress.coerceIn(0f, 1f)
-    14f * 4f * p * (1f - p)
+    0f
 }
 
 /**
@@ -417,7 +416,7 @@ fun meiloXSharedInfoOffset(
  * Opacity ramp for the Lyrics list emerging during Album <-> Lyrics morph (`AppleMusicArtworkMotion.kt`).
  */
 fun meiloXLyricsAlpha(morph: Float): Float =
-    ((morph - 0.08f) / 0.82f).coerceIn(0f, 1f)
+    ((morph - 0.02f) / 0.70f).coerceIn(0f, 1f)
 
 /**
  * Vertical glide offset for the Lyrics list emerging during Album <-> Lyrics morph.

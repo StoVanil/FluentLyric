@@ -436,6 +436,7 @@ fun IntegratedPortraitPlayerBody(
                     },
                     isFavorited = isFav,
                     onDoubleTap = { viewModel.toggleCurrentTrackFavoriteFromCover() },
+                    enableDoubleTap = state.coverDoubleTapFavorite,
                     swipeBlurEnabled = state.coverSwipeBlurEnabled,
                 )
             }

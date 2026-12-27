@@ -641,21 +641,15 @@ fun NowPlayingDrawer(
                 )
                 .clip(shellShape),
         ) {
-            // Shell Layer 1: Exact FluentMiniPlayerBar visual parity (Acrylic + 2.5dp top progress bar + Column layout)
-            // Border & top highlight fade out sharply across p=0..0.16 so no white ring ever flashes mid-expand.
+            // Shell Layer 1: Borderless solid-to-dark base matching MiniPlayer tone (zero border, zero top line,
+            // zero live resize blur artifacts during fast container transform expansion).
             if (sheetFrame.progress < 0.999f && !isClosingDrag) {
-                val shellBorderAlpha = (1f - expandProgress * 6f).coerceIn(0f, 1f) * sheetFrame.miniContentAlpha
-                FluentAcrylicSurface(
-                    acrylicEnabled = state.acrylicEnabled,
-                    hazeState = miniHazeState,
-                    blurTarget = miniBlurTarget,
-                    blurRadius = 28.dp,
-                    shape = shellShape,
-                    borderColor = if (shellBorderAlpha > 0.01f) miniBorderColor.copy(alpha = shellBorderAlpha) else null,
-                    borderWidth = if (shellBorderAlpha > 0.01f) 1.dp else 0.dp,
-                    ambientColor = state.artworkSeedColor ?: FluentTheme.colors.accent,
-                    showTopHighlight = expandProgress < 0.06f && sheetFrame.miniContentAlpha > 0.25f,
-                    modifier = Modifier.fillMaxSize(),
+                val miniSolidBase = if (FluentTheme.colors.isDark) FluentTheme.colors.layerFill else FluentTheme.colors.cardFill
+                val shellBg = lerp(miniSolidBase, darkBase, expandProgress.coerceIn(0f, 1f))
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(shellBg.copy(alpha = (1f - sheetFrame.backgroundAlpha * 0.85f).coerceIn(0f, 1f))),
                 ) {
                     if (sheetFrame.miniContentAlpha > 0.01f) {
                         val miniProgress = if (state.durationMs > 0L) {
@@ -1137,7 +1131,8 @@ fun NowPlayingDrawer(
                     var bottomControlsHeightPx by remember { mutableIntStateOf(with(density) { (navBarBottomDp + 166.dp).roundToPx() }) }
                     // Subtract empty upper touch padding inside the slider so lyrics reach right to the top of the progress bar control.
                     val progressBarTopInsetPx = with(density) { (if (isAppleImmersive) 8.dp else 9.dp).toPx() }
-                    val effectiveTopObsPx = (topBarHeightPx + if (activeTab == 1) miniHeaderHeightPx else 0) * chromeAlpha
+                    // Use steady Lyrics-mode top obstruction so Album <-> Lyrics switch triggers ZERO setViewport reflow.
+                    val lyricsSteadyTopObsPx = (topBarHeightPx + miniHeaderHeightPx) * chromeAlpha
                     val effectiveBottomObsPx = (bottomControlsHeightPx - progressBarTopInsetPx).coerceAtLeast(0f) * chromeAlpha
                     val bottomReserveDp = with(density) { bottomControlsHeightPx.toDp() }
                     val topReserveDp = with(density) { topBarHeightPx.toDp() }
@@ -1228,8 +1223,8 @@ fun NowPlayingDrawer(
                             showPronunciation = state.showPronunciation,
                             distanceBlur = state.distanceBlur,
                             lightweightMode = state.lightweightMode,
-                            topInsetPx = effectiveTopObsPx.roundToInt(),
-                            topObstructionPx = effectiveTopObsPx,
+                            topInsetPx = lyricsSteadyTopObsPx.roundToInt(),
+                            topObstructionPx = lyricsSteadyTopObsPx,
                             bottomObstructionPx = effectiveBottomObsPx,
                             focusCenterRatio = state.lyricFocusCenterRatio,
                             typography = lyricTypography,
@@ -1487,6 +1482,7 @@ fun NowPlayingDrawer(
                                     },
                                     isFavorited = currentTrack?.ncmSongId?.let { it in state.activeFavoriteSongIds } == true,
                                     onDoubleTap = { viewModel.toggleCurrentTrackFavoriteFromCover() },
+                                    enableDoubleTap = state.coverDoubleTapFavorite,
                                     swipeBlurEnabled = state.coverSwipeBlurEnabled,
                                 )
                             }

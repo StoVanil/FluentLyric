@@ -228,7 +228,7 @@ class PlayerMotionAnimationTest {
         assertTrue(meiloX.spatialSpring<Float>() is SpringSpec<Float>)
         assertTrue(meiloX.bounceSpring<Float>() is SpringSpec<Float>)
         assertTrue(meiloX.detentSpring<Float>() is SpringSpec<Float>)
-        assertEquals(1.2f, (meiloX.spatialSpring<Float>() as SpringSpec<Float>).dampingRatio, 1e-4f)
+        assertEquals(0.98f, (meiloX.spatialSpring<Float>() as SpringSpec<Float>).dampingRatio, 1e-4f)
         assertEquals(1.0f, (meiloX.detentSpring<Float>() as SpringSpec<Float>).dampingRatio, 1e-4f)
 
         // Hybrid container & lyric morph springs
@@ -242,7 +242,7 @@ class PlayerMotionAnimationTest {
 
         val fluentLyric = meiloXLyricMorphSpring<Float>(MotionCurvePreset.FLUENT_2) as SpringSpec<Float>
         val briskLyric = meiloXLyricMorphSpring<Float>(MotionCurvePreset.CURVE_DEMO_SPRING) as SpringSpec<Float>
-        assertEquals(1.2f, fluentLyric.dampingRatio, 1e-4f)
+        assertEquals(0.98f, fluentLyric.dampingRatio, 1e-4f)
         assertEquals(800f, fluentLyric.stiffness, 1e-4f)
         assertEquals(0.70f, briskLyric.dampingRatio, 1e-4f)
         assertEquals(420f, briskLyric.stiffness, 1e-4f)
@@ -265,8 +265,9 @@ class PlayerMotionAnimationTest {
         assertEquals(1064f, rectMid.height, 1e-4f)
         assertEquals(4f, rectMid.cornerDp, 1e-4f)
 
-        // Asymmetric fade curves match MeiloX thresholds
+        // Asymmetric fade curves match smooth zero-border handoff
         assertEquals(0f, meiloXBackgroundAlpha(0f), 1e-4f)
+        assertEquals(1f, meiloXBackgroundAlpha(0.72f), 1e-4f)
         assertEquals(1f, meiloXBackgroundAlpha(0.99f), 1e-4f)
         assertEquals(1f, meiloXMiniContentAlpha(0f), 1e-4f)
         assertEquals(0f, meiloXMiniContentAlpha(0.80f), 1e-4f)
@@ -308,8 +309,8 @@ class PlayerMotionAnimationTest {
         assertEquals(51f, infoMid.x, 1e-4f)
         assertEquals(365f, infoMid.y, 1e-4f)
 
-        assertEquals(0f, meiloXLyricsAlpha(0.08f), 1e-4f)
-        assertEquals(1f, meiloXLyricsAlpha(0.90f), 1e-4f)
+        assertEquals(0f, meiloXLyricsAlpha(0.02f), 1e-4f)
+        assertEquals(1f, meiloXLyricsAlpha(0.72f), 1e-4f)
         assertEquals(14f, meiloXLyricsTranslationY(0.5f, 28f), 1e-4f)
         assertEquals(0f, meiloXLyricsTranslationY(1f, 28f), 1e-4f)
     }
@@ -329,7 +330,7 @@ class PlayerMotionAnimationTest {
     @Test
     fun meiloXShellElevationAndContainerSyncedRectPreventPopsAndTeleports() {
         assertEquals(0f, meiloXShellElevationDp(0f, isClosingDrag = false, closingCornerDp = 8f), 1e-4f)
-        assertEquals(14f, meiloXShellElevationDp(0.5f, isClosingDrag = false, closingCornerDp = 4f), 1e-4f)
+        assertEquals(0f, meiloXShellElevationDp(0.5f, isClosingDrag = false, closingCornerDp = 4f), 1e-4f)
         assertEquals(0f, meiloXShellElevationDp(1f, isClosingDrag = false, closingCornerDp = 0f), 1e-4f)
         assertEquals(7f, meiloXShellElevationDp(0.9f, isClosingDrag = true, closingCornerDp = 12f), 1e-4f)
 

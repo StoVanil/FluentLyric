@@ -337,6 +337,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .background(colors.micaBase)
                 .conditionalHazeSource(settingsHazeState)
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                 .padding(horizontal = hPad),
@@ -344,7 +345,9 @@ fun SettingsScreen(
             if (activeCat == null) {
                 LazyColumn(
                     state = rootListState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.micaBase),
                     contentPadding = PaddingValues(top = 8.dp, bottom = bottomPad),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -361,6 +364,7 @@ fun SettingsScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(colors.micaBase)
                         .verticalScroll(detailScrollState)
                         .padding(top = 8.dp, bottom = bottomPad),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -998,6 +1002,22 @@ private fun LyricsCategorySection(
                     )
                     FluentText(
                         text = state.lyricBlendMode.desc,
+                        style = FluentTheme.typography.badge,
+                        color = colors.textSecondary,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    FluentText("封面收藏手势", style = FluentTheme.typography.caption, color = colors.textSecondary)
+                    FluentPivotTabs(
+                        tabs = listOf("长按（0ms 瞬切）", "双击（165ms）"),
+                        selectedIndex = if (state.coverDoubleTapFavorite) 1 else 0,
+                        onSelect = { viewModel.setCoverDoubleTapFavorite(it == 1) },
+                    )
+                    FluentText(
+                        text = if (state.coverDoubleTapFavorite) {
+                            "支持双击或长按封面收藏；单击等待 165ms 判定后切换歌词"
+                        } else {
+                            "长按封面收藏/取消收藏；单击封面 0ms 零延迟切换歌词"
+                        },
                         style = FluentTheme.typography.badge,
                         color = colors.textSecondary,
                     )

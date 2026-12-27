@@ -624,29 +624,36 @@ fun androidNativeTabTransition(): ContentTransform =
     )
 
 /**
- * Android 14/15 native activity/detail transition: subtle 12% horizontal slide + fade
- * with `FastOutSlowInEasing` (zero overshoot, matches system navigation rhythm).
+ * Android 14/15 native strict segmented SharedAxis X detail transition:
+ * outgoing slides & fades completely to 0 within 90ms, waits a 20ms clear gap, then incoming
+ * glides in (180ms, delayMillis = 110) so zero ghosting or double-exposure occurs on open or back.
  */
 fun androidNativeDetailTransition(opening: Boolean): ContentTransform {
-    val enterEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+    val enterEasing = CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f)
     val exitEasing = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)
     return if (opening) {
         (
             slideInHorizontally(
-                animationSpec = tween(durationMillis = 300, easing = enterEasing),
-                initialOffsetX = { width -> (width * 0.12f).toInt().coerceAtLeast(1) },
-            ) + fadeIn(animationSpec = tween(durationMillis = 240, easing = enterEasing))
-            ) togetherWith fadeOut(
-            animationSpec = tween(durationMillis = 120, easing = exitEasing),
-        )
-    } else {
-        fadeIn(
-            animationSpec = tween(durationMillis = 180, easing = enterEasing),
-        ) togetherWith (
+                animationSpec = tween(durationMillis = 180, delayMillis = 110, easing = enterEasing),
+                initialOffsetX = { width -> (width * 0.10f).toInt().coerceAtLeast(1) },
+            ) + fadeIn(animationSpec = tween(durationMillis = 180, delayMillis = 110, easing = enterEasing))
+            ) togetherWith (
             slideOutHorizontally(
-                animationSpec = tween(durationMillis = 240, easing = exitEasing),
-                targetOffsetX = { width -> (width * 0.12f).toInt().coerceAtLeast(1) },
-            ) + fadeOut(animationSpec = tween(durationMillis = 200, easing = exitEasing))
+                animationSpec = tween(durationMillis = 90, easing = exitEasing),
+                targetOffsetX = { width -> -(width * 0.05f).toInt().coerceAtLeast(1) },
+            ) + fadeOut(animationSpec = tween(durationMillis = 90, easing = exitEasing))
+            )
+    } else {
+        (
+            slideInHorizontally(
+                animationSpec = tween(durationMillis = 180, delayMillis = 110, easing = enterEasing),
+                initialOffsetX = { width -> -(width * 0.05f).toInt().coerceAtLeast(1) },
+            ) + fadeIn(animationSpec = tween(durationMillis = 180, delayMillis = 110, easing = enterEasing))
+            ) togetherWith (
+            slideOutHorizontally(
+                animationSpec = tween(durationMillis = 90, easing = exitEasing),
+                targetOffsetX = { width -> (width * 0.10f).toInt().coerceAtLeast(1) },
+            ) + fadeOut(animationSpec = tween(durationMillis = 90, easing = exitEasing))
             )
     }
 }

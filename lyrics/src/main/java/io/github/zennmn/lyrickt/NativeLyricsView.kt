@@ -434,21 +434,10 @@ open class NativeLyricsView @JvmOverloads constructor(
         pendingSingleTapLineId = NO_ID
         onSingleTap?.invoke()
     }
-    private val emptySpaceTapDetector by lazy {
-        GestureDetector(
-            context,
-            object : GestureDetector.SimpleOnGestureListener() {
-                override fun onDown(e: MotionEvent): Boolean = false
-                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    if (requireDoubleTapToSeek && onSingleTap != null) {
-                        onSingleTap?.invoke()
-                        return true
-                    }
-                    return false
-                }
-            },
-        )
-    }
+    private var emptyDownX = 0f
+    private var emptyDownY = 0f
+    private var emptyDownTimeMs = 0L
+    private var emptyTapEligible = false
 
     val visibleLyricCount: Int
         get() = (0 until childCount).count { getChildAt(it).contentDescription?.isNotBlank() == true }
@@ -714,8 +703,32 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (requireDoubleTapToSeek && onSingleTap != null && findChildViewUnder(e.x, e.y) == null) {
-            emptySpaceTapDetector.onTouchEvent(e)
+        if (requireDoubleTapToSeek && onSingleTap != null) {
+            val slop = ViewConfiguration.get(context).scaledTouchSlop
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    emptyTapEligible = findChildViewUnder(e.x, e.y) == null && scrollState == SCROLL_STATE_IDLE
+                    emptyDownX = e.x
+                    emptyDownY = e.y
+                    emptyDownTimeMs = e.eventTime
+                }
+                MotionEvent.ACTION_MOVE -> if (emptyTapEligible) {
+                    val dx = e.x - emptyDownX
+                    val dy = e.y - emptyDownY
+                    if (dx * dx + dy * dy > slop * slop) emptyTapEligible = false
+                }
+                MotionEvent.ACTION_CANCEL -> emptyTapEligible = false
+                MotionEvent.ACTION_UP -> {
+                    val valid = emptyTapEligible && (e.eventTime - emptyDownTimeMs) < 300L && scrollState == SCROLL_STATE_IDLE
+                    emptyTapEligible = false
+                    if (valid) {
+                        // 0ms immediate toggle when tapping blank lyric viewport space.
+                        removeCallbacks(pendingSingleTapRunnable)
+                        pendingSingleTapLineId = NO_ID
+                        onSingleTap?.invoke()
+                    }
+                }
+            }
         }
         return super.onTouchEvent(e)
     }
@@ -2153,7 +2166,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                         if (generation != serial || !view.rowActivationAllowed) return@setOnClickListener
                         if (requireDoubleTapToSeek) {
                             val nowTap = SystemClock.uptimeMillis()
-                            val timeoutMs = ViewConfiguration.getDoubleTapTimeout().toLong()
+                            val timeoutMs = minOf(ViewConfiguration.getDoubleTapTimeout().toLong(), 165L)
                             if (pendingSingleTapLineId == row.id && (nowTap - pendingSingleTapAtMs) <= timeoutMs) {
                                 removeCallbacks(pendingSingleTapRunnable)
                                 pendingSingleTapLineId = NO_ID

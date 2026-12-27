@@ -181,6 +181,7 @@ data class PlayerUiState(
     val playerLayoutStyle: PlayerLayoutStyle = PlayerLayoutStyle.CLASSIC_FLUENT,
     val motionCurvePreset: MotionCurvePreset = MotionCurvePreset.FLUENT_2,
     val rememberPlaybackProgress: Boolean = true,
+    val coverDoubleTapFavorite: Boolean = false,
     val preloadMode: PreloadMode = PreloadMode.BALANCED,
     val viperConfig: ViperDspConfig = ViperDspConfig(),
     val songListDoubleColumn: Boolean = false,
@@ -384,6 +385,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 it.id == prefs.getString("motion_curve_preset", MotionCurvePreset.FLUENT_2.id)
             } ?: MotionCurvePreset.FLUENT_2,
             rememberPlaybackProgress = prefs.getBoolean("remember_playback_progress", true),
+            coverDoubleTapFavorite = prefs.getBoolean("cover_double_tap_favorite", false),
             preloadMode = PreloadMode.fromId(prefs.getString("preload_mode", PreloadMode.BALANCED.id)),
             viperConfig = viperDspStore.load(),
             lyricFontSizeOffsetSp = prefs.getFloat("lyric_font_size_offset_sp", 0f).coerceIn(-6f, 12f),
@@ -794,6 +796,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(preloadMode = mode) }
         showToast("预加载策略已切换为：${mode.label}")
         scheduleQueuePreload(delayMs = 300L)
+    }
+
+    fun setCoverDoubleTapFavorite(enabled: Boolean) {
+        prefs.edit().putBoolean("cover_double_tap_favorite", enabled).apply()
+        _uiState.update { it.copy(coverDoubleTapFavorite = enabled) }
     }
 
     private fun persistLocalLibraryNow() {

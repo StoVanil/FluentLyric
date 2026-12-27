@@ -80,6 +80,7 @@ fun CoverSwipeCarousel(
     onSwipePrevious: () -> Unit,
     onTap: (() -> Unit)? = null,
     onDoubleTap: (() -> Unit)? = null,
+    enableDoubleTap: Boolean = false,
     isFavorited: Boolean = false,
     swipeBlurEnabled: Boolean = true,
     modifier: Modifier = Modifier,
@@ -113,7 +114,26 @@ fun CoverSwipeCarousel(
     val latestNextBitmap = rememberUpdatedState(nextBitmap)
     val latestTap = rememberUpdatedState(onTap)
     val latestDoubleTap = rememberUpdatedState(onDoubleTap)
+    val latestEnableDoubleTap = rememberUpdatedState(enableDoubleTap)
     val latestIsFav = rememberUpdatedState(isFavorited)
+    val triggerFavoriteFeedback: () -> Unit = {
+        burstFavColor = !latestIsFav.value
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        latestDoubleTap.value?.invoke()
+        scope.launch {
+            heartScale.snapTo(0.45f)
+            heartAlpha.snapTo(1f)
+            heartScale.animateTo(
+                1.18f,
+                animationSpec = spring(dampingRatio = 0.50f, stiffness = Spring.StiffnessMediumLow),
+            )
+            delay(160L)
+            heartAlpha.animateTo(0f, tween(320))
+            heartScale.snapTo(0f)
+        }
+    }
+    var pendingTapJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var lastTapUpMs by remember { mutableStateOf(0L) }
     val latestSpacingPx = rememberUpdatedState(spacingPx)
     val latestThresholdPx = rememberUpdatedState(thresholdPx)
     val latestFlingVelPx = rememberUpdatedState(flingVelThresholdPx)
@@ -267,24 +287,35 @@ fun CoverSwipeCarousel(
             }
             .then(
                 if (onDoubleTap != null) {
-                    Modifier.pointerInput(Unit) {
+                    Modifier.pointerInput(enableDoubleTap) {
                         detectTapGestures(
-                            onTap = { latestTap.value?.invoke() },
-                            onDoubleTap = {
-                                burstFavColor = !latestIsFav.value
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                latestDoubleTap.value?.invoke()
-                                scope.launch {
-                                    heartScale.snapTo(0.45f)
-                                    heartAlpha.snapTo(1f)
-                                    heartScale.animateTo(
-                                        1.18f,
-                                        animationSpec = spring(dampingRatio = 0.50f, stiffness = Spring.StiffnessMediumLow),
-                                    )
-                                    delay(160L)
-                                    heartAlpha.animateTo(0f, tween(320))
-                                    heartScale.snapTo(0f)
+                            onTap = {
+                                if (!latestEnableDoubleTap.value) {
+                                    // 0ms instant single-tap switch when long-press favorite mode is active
+                                    latestTap.value?.invoke()
+                                } else {
+                                    // Compact 165ms double-tap window (nearly 2x faster than system 300ms timeout)
+                                    val nowMs = android.os.SystemClock.uptimeMillis()
+                                    if (pendingTapJob?.isActive == true && (nowMs - lastTapUpMs) <= 165L) {
+                                        pendingTapJob?.cancel()
+                                        pendingTapJob = null
+                                        lastTapUpMs = 0L
+                                        triggerFavoriteFeedback()
+                                    } else {
+                                        lastTapUpMs = nowMs
+                                        pendingTapJob?.cancel()
+                                        pendingTapJob = scope.launch {
+                                            delay(165L)
+                                            pendingTapJob = null
+                                            latestTap.value?.invoke()
+                                        }
+                                    }
                                 }
+                            },
+                            onLongPress = {
+                                pendingTapJob?.cancel()
+                                pendingTapJob = null
+                                triggerFavoriteFeedback()
                             },
                         )
                     }
