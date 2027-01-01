@@ -1,10 +1,12 @@
-name: Channel Promotion (Manual Approval)
+name: Channel Auto Promotion
 
 on:
+  schedule:
+    - cron: '0 * * * *'
   workflow_dispatch:
     inputs:
-      confirm_promote:
-        description: '确认允许执行 Beta / 正式版晋升发布（默认仅评估演练，不主动发布）'
+      dry_run:
+        description: '仅演练评估，不发布 Release'
         type: boolean
         default: false
 
@@ -43,7 +45,7 @@ jobs:
 
   release:
     needs: evaluate
-    if: needs.evaluate.outputs.should_promote == 'true' && inputs.confirm_promote == true
+    if: needs.evaluate.outputs.should_promote == 'true' && inputs.dry_run != true
     uses: ./.github/workflows/release.yml
     with:
       tag_name: ${{ needs.evaluate.outputs.target_tag }}

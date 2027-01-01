@@ -39,7 +39,7 @@ enum class UpdateChannel(
     val stabilityRank: Int,
 ) {
     STABLE("stable", "正式版", "仅接收稳定正式版本", 2),
-    BETA("beta", "Beta", "经人工审核后发布的候选测试版，同时接收正式版", 1),
+    BETA("beta", "Beta", "Dev 发布满 24 小时自动晋升，同时接收正式版", 1),
     DEV("dev", "Dev", "默认最快获取最新开发构建，同时接收 Beta 与正式版", 0);
 
     fun accepts(releaseChannel: UpdateChannel): Boolean = when (this) {

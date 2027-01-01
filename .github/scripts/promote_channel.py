@@ -81,7 +81,10 @@ def parse_iso_utc(raw: str) -> datetime:
 
 
 def _is_non_app_file(path: str) -> bool:
-    norm = (path or "").replace("\\", "/").lstrip("./").lower()
+    norm = (path or "").replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/").lower()
     if not norm:
         return False
     return (

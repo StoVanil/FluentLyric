@@ -227,7 +227,7 @@ jobs:
             echo "## 更新渠道"
             echo "- 渠道：**${RELEASE_CHANNEL_LABEL}**（\`${RELEASE_CHANNEL}\`）"
             echo "- 版本号：\`${APP_VERSION_NAME}\` (\`versionCode=${APP_VERSION_CODE}\`)"
-            echo "- 发布策略：默认发布至 Dev 渠道；Beta 与正式版仅在维护者明确允许并手动触发后发布（可借助 Channel Promotion 工作流评估是否满足晋升条件）。"
+            echo "- 晋升策略：助手默认仅发布 Dev 渠道；GitHub Actions 每小时自动评估（Dev 满 24h → Beta；含 bug 修复/新功能继续 Beta；无新增修复/功能且观察满 24h 无未关闭 \`bug\` issue → 正式版；\`[hold]\` / \`[force-beta]\` / \`[ready-stable]\` 可显式覆盖）。"
             if [[ -n "${PROMOTION_NOTE}" ]]; then
               echo "- 晋升说明：${PROMOTION_NOTE}"
             fi
