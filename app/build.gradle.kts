@@ -47,8 +47,8 @@ android {
         applicationId = "github.StoVanil.FluentLyric"
         minSdk = 26
         targetSdk = 35
-        versionCode = overrideVersionCode ?: 2000701
-        versionName = overrideVersionName ?: "2.0.7-dev.1"
+        versionCode = overrideVersionCode ?: 2000702
+        versionName = overrideVersionName ?: "2.0.7-dev.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_REPO", "\"StoVanil/FluentLyric\"")
         ndk {

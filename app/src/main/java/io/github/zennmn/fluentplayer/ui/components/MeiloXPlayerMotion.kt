@@ -324,7 +324,8 @@ fun meiloXReleaseFrame(
 ): MeiloXSheetFrame {
     val raw = lerpMorphRect(miniBounds, hostBounds, morph)
     val clamped = morph.coerceIn(0f, 1f)
-    val cornerDp = miniBounds.cornerDp + (startCornerDp - miniBounds.cornerDp) * clamped
+    val cornerCurve = (clamped * clamped).coerceIn(0f, 1f)
+    val cornerDp = miniBounds.cornerDp + (startCornerDp - miniBounds.cornerDp) * cornerCurve
     val container = raw.copy(
         top = topY,
         cornerDp = cornerDp.coerceAtLeast(0f),

@@ -20,6 +20,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
+import io.github.zennmn.fluentplayer.core.ArchiveSnapshot
+import io.github.zennmn.fluentplayer.core.ArchiveStore
+import io.github.zennmn.fluentplayer.core.ArchivedPlaylistRecord
+import io.github.zennmn.fluentplayer.core.ArchivedTrackRecord
 import io.github.zennmn.fluentplayer.core.AppStartDestination
 import io.github.zennmn.fluentplayer.core.DefaultLyricSourcePriority
 import io.github.zennmn.fluentplayer.core.deserializeLyricSourcePriority
@@ -147,6 +151,17 @@ data class UndoBannerState(
     val onUndo: () -> Unit,
 )
 
+data class InlineArchiveUndoItem(
+    val key: String,
+    val isPlaylist: Boolean,
+    val title: String,
+    val subtitle: String,
+    val originalIndex: Int,
+    val createdAtMs: Long,
+    val scopeKey: String = "queue",
+    val onUndo: () -> Unit,
+)
+
 data class PlayerUiState(
     val localLibrary: List<TrackItem> = emptyList(),
     val queue: PlaybackQueueState = PlaybackQueueState(),
@@ -214,6 +229,11 @@ data class PlayerUiState(
     val lyricBlurOffsetPx: Int = 0,
     val lyricOffsetMs: Long = 0L,
     val lyricPronunciationAsPrimary: Boolean = false,
+    val lyricWordSweepEnabled: Boolean = true,
+    val lyricWordFloatEnabled: Boolean = true,
+    val archivedTracks: List<ArchivedTrackRecord> = emptyList(),
+    val archivedPlaylists: List<ArchivedPlaylistRecord> = emptyList(),
+    val inlineArchiveUndos: List<InlineArchiveUndoItem> = emptyList(),
     val lyricBlendMode: LyricBlendMode = LyricBlendMode.MEILOX_PLUS,
     // Folia ported lyric settings
     val autoFetchOnlineLyrics: Boolean = true,
@@ -431,6 +451,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             lyricBlurOffsetPx = prefs.getInt("lyric_blur_offset_px", 0).coerceIn(-3, 6),
             lyricOffsetMs = prefs.getLong("lyric_offset_ms", 0L).coerceIn(-3_000L, 3_000L),
             lyricPronunciationAsPrimary = prefs.getBoolean("lyric_pronunciation_as_primary", false),
+            lyricWordSweepEnabled = prefs.getBoolean("lyric_word_sweep_enabled", true),
+            lyricWordFloatEnabled = prefs.getBoolean("lyric_word_float_enabled", true),
+            archivedTracks = ArchiveStore.load(application).tracks,
+            archivedPlaylists = ArchiveStore.load(application).playlists,
             lyricBlendMode = LyricBlendMode.fromId(prefs.getString("lyric_blend_mode", LyricBlendMode.MEILOX_PLUS.id)),
             songListDoubleColumn = prefs.getBoolean("song_list_double_col", false),
             playlistDoubleColumn = prefs.getBoolean("playlist_double_col", true),
@@ -1037,6 +1061,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val st = _uiState.value
         view.showAnnotations(st.showTranslation, st.showPronunciation)
         view.setDistanceBlur(st.distanceBlur, st.lyricBlurOffsetPx)
+        view.setWordAnimationOptions(st.lyricWordSweepEnabled, st.lyricWordFloatEnabled)
         view.setFontWeight(st.lyricFontWeight)
         view.lyricOffsetMs = st.lyricOffsetMs
         view.setLightweightMode(st.lightweightMode)
@@ -1195,6 +1220,296 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(undoBanner = null) }
             }
         }
+    }
+
+    private val inlineUndoJobs = HashMap<String, Job>()
+
+    private fun persistArchiveNow() {
+        val st = _uiState.value
+        ArchiveStore.save(
+            getApplication(),
+            ArchiveSnapshot(tracks = st.archivedTracks, playlists = st.archivedPlaylists),
+        )
+    }
+
+    private fun enqueueInlineArchiveUndo(item: InlineArchiveUndoItem) {
+        inlineUndoJobs.remove(item.key)?.cancel()
+        _uiState.update { st ->
+            st.copy(
+                inlineArchiveUndos = st.inlineArchiveUndos.filterNot { it.key == item.key } + item,
+            )
+        }
+        inlineUndoJobs[item.key] = viewModelScope.launch {
+            delay(5_000L)
+            inlineUndoJobs.remove(item.key)
+            _uiState.update { st ->
+                st.copy(inlineArchiveUndos = st.inlineArchiveUndos.filterNot { it.key == item.key })
+            }
+        }
+    }
+
+    fun undoInlineArchive(key: String) {
+        val item = _uiState.value.inlineArchiveUndos.firstOrNull { it.key == key } ?: return
+        inlineUndoJobs.remove(key)?.cancel()
+        _uiState.update { st ->
+            st.copy(inlineArchiveUndos = st.inlineArchiveUndos.filterNot { it.key == key })
+        }
+        item.onUndo()
+    }
+
+    fun archiveTrackFromQueue(trackId: String, sourceLabel: String = "播放列表", scopeKey: String = "queue") {
+        val prevQueue = _uiState.value.queue
+        val idx = prevQueue.items.indexOfFirst { it.id == trackId }
+        val track = prevQueue.items.getOrNull(idx) ?: return
+        val record = ArchivedTrackRecord(
+            id = track.id,
+            title = track.displayTitle,
+            artist = track.displayArtist,
+            album = track.metadata.album,
+            uriString = track.uriString,
+            durationMs = track.metadata.durationMs,
+            ncmSongId = track.ncmSongId,
+            coverUrl = track.artworkUrl,
+            sourceLabel = sourceLabel,
+            archivedAtMs = System.currentTimeMillis(),
+        )
+        val wasInLocalLib = _uiState.value.localLibrary.any { it.id == trackId }
+        val localIdx = _uiState.value.localLibrary.indexOfFirst { it.id == trackId }
+        val localSnapshot = if (wasInLocalLib) _uiState.value.localLibrary.getOrNull(localIdx) else null
+
+        removeTrackInternal(trackId, emitUndo = false)
+        if (wasInLocalLib && scopeKey == "library") {
+            _uiState.update { st -> st.copy(localLibrary = st.localLibrary.filterNot { it.id == trackId }) }
+            persistLocalLibraryNow()
+        }
+        _uiState.update { st ->
+            val dedup = st.archivedTracks.filterNot { it.id == record.id && it.uriString == record.uriString }
+            st.copy(archivedTracks = listOf(record) + dedup)
+        }
+        persistArchiveNow()
+        enqueueInlineArchiveUndo(
+            InlineArchiveUndoItem(
+                key = "track:${track.id}:$scopeKey",
+                isPlaylist = false,
+                title = track.displayTitle,
+                subtitle = "已收入归档",
+                originalIndex = idx.coerceAtLeast(0),
+                createdAtMs = System.currentTimeMillis(),
+                scopeKey = scopeKey,
+                onUndo = {
+                    _uiState.update { st ->
+                        st.copy(archivedTracks = st.archivedTracks.filterNot { it.id == record.id && it.uriString == record.uriString })
+                    }
+                    persistArchiveNow()
+                    if (localSnapshot != null && scopeKey == "library") {
+                        _uiState.update { st ->
+                            val list = st.localLibrary.toMutableList()
+                            if (list.none { it.id == localSnapshot.id }) {
+                                list.add(localIdx.coerceIn(0, list.size), localSnapshot)
+                            }
+                            st.copy(localLibrary = list)
+                        }
+                        persistLocalLibraryNow()
+                    }
+                    _uiState.update { st ->
+                        val q = st.queue
+                        if (q.items.any { it.id == track.id }) st
+                        else {
+                            val list = q.items.toMutableList()
+                            val insertAt = idx.coerceIn(0, list.size)
+                            list.add(insertAt, track)
+                            val nextCur = if (q.currentIndex >= insertAt) q.currentIndex + 1 else q.currentIndex.coerceAtLeast(0)
+                            st.copy(queue = q.copy(items = list, currentIndex = nextCur))
+                        }
+                    }
+                    syncHostSnapshot()
+                    showToast("已撤销归档「${track.displayTitle}」")
+                },
+            ),
+        )
+    }
+
+    fun archiveNcmSong(song: NcmSong, sourceLabel: String = "网易云歌单", scopeKey: String = "ncm_playlist", originalIndex: Int = 0) {
+        val record = ArchivedTrackRecord(
+            id = "ncm:${song.id}",
+            title = song.name,
+            artist = song.artists,
+            album = song.album,
+            uriString = "ncm://${song.id}",
+            durationMs = song.durationMs,
+            ncmSongId = song.id,
+            coverUrl = song.artworkUrl,
+            sourceLabel = sourceLabel,
+            archivedAtMs = System.currentTimeMillis(),
+        )
+        _uiState.update { st ->
+            val dedup = st.archivedTracks.filterNot { it.id == record.id }
+            st.copy(
+                archivedTracks = listOf(record) + dedup,
+                ncmPlaylistTracks = st.ncmPlaylistTracks.filterNot { it.id == song.id },
+            )
+        }
+        persistArchiveNow()
+        enqueueInlineArchiveUndo(
+            InlineArchiveUndoItem(
+                key = "ncm:${song.id}:$scopeKey",
+                isPlaylist = false,
+                title = song.name,
+                subtitle = "已收入归档",
+                originalIndex = originalIndex.coerceAtLeast(0),
+                createdAtMs = System.currentTimeMillis(),
+                scopeKey = scopeKey,
+                onUndo = {
+                    _uiState.update { st ->
+                        val restored = st.ncmPlaylistTracks.toMutableList()
+                        if (restored.none { it.id == song.id }) {
+                            restored.add(originalIndex.coerceIn(0, restored.size), song)
+                        }
+                        st.copy(
+                            archivedTracks = st.archivedTracks.filterNot { it.id == record.id },
+                            ncmPlaylistTracks = restored,
+                        )
+                    }
+                    persistArchiveNow()
+                    showToast("已撤销归档「${song.name}」")
+                },
+            ),
+        )
+    }
+
+    fun archivePlaylist(
+        playlistId: Long,
+        name: String,
+        coverUrl: String,
+        trackCount: Int,
+        isLocal: Boolean,
+        originalIndex: Int = 0,
+    ) {
+        val record = ArchivedPlaylistRecord(
+            playlistId = playlistId,
+            name = name,
+            coverUrl = coverUrl,
+            trackCount = trackCount,
+            isLocal = isLocal,
+            archivedAtMs = System.currentTimeMillis(),
+        )
+        _uiState.update { st ->
+            val dedup = st.archivedPlaylists.filterNot { it.playlistId == playlistId }
+            st.copy(archivedPlaylists = listOf(record) + dedup)
+        }
+        persistArchiveNow()
+        enqueueInlineArchiveUndo(
+            InlineArchiveUndoItem(
+                key = "playlist:$playlistId",
+                isPlaylist = true,
+                title = name,
+                subtitle = "歌单已收入归档",
+                originalIndex = originalIndex.coerceAtLeast(0),
+                createdAtMs = System.currentTimeMillis(),
+                scopeKey = "playlists",
+                onUndo = {
+                    _uiState.update { st ->
+                        st.copy(archivedPlaylists = st.archivedPlaylists.filterNot { it.playlistId == playlistId })
+                    }
+                    persistArchiveNow()
+                    showToast("已撤销归档歌单「$name」")
+                },
+            ),
+        )
+    }
+
+    fun restoreArchivedTrack(record: ArchivedTrackRecord) {
+        val item = if (record.ncmSongId != null && record.ncmSongId > 0L) {
+            NcmSong(
+                id = record.ncmSongId,
+                name = record.title,
+                artists = record.artist,
+                album = record.album,
+                durationMs = record.durationMs,
+                artworkUrl = record.coverUrl.orEmpty(),
+            ).toTrackItem()
+        } else {
+            TrackItem(
+                id = record.id,
+                uriString = record.uriString,
+                metadata = AudioMetadata(
+                    title = record.title,
+                    artist = record.artist,
+                    album = record.album,
+                    durationMs = record.durationMs,
+                ),
+            )
+        }
+        _uiState.update { st ->
+            val nextQueue = st.queue.addTracks(listOf(item), selectFirstAdded = false)
+            val nextLocal = if (record.ncmSongId == null && st.localLibrary.none { it.id == item.id }) {
+                st.localLibrary + item
+            } else st.localLibrary
+            st.copy(
+                archivedTracks = st.archivedTracks.filterNot { it.id == record.id && it.uriString == record.uriString },
+                queue = nextQueue,
+                localLibrary = nextLocal,
+            )
+        }
+        persistArchiveNow()
+        persistLocalLibraryNow()
+        syncHostSnapshot()
+        showToast("已恢复「${record.title}」")
+    }
+
+    fun restoreArchivedPlaylist(record: ArchivedPlaylistRecord) {
+        _uiState.update { st ->
+            st.copy(archivedPlaylists = st.archivedPlaylists.filterNot { it.playlistId == record.playlistId })
+        }
+        persistArchiveNow()
+        showToast("已恢复歌单「${record.name}」")
+    }
+
+    fun restoreAllArchivedTracks() {
+        val all = _uiState.value.archivedTracks
+        if (all.isEmpty()) return
+        all.forEach { restoreArchivedTrack(it) }
+    }
+
+    fun restoreAllArchivedPlaylists() {
+        if (_uiState.value.archivedPlaylists.isEmpty()) return
+        _uiState.update { it.copy(archivedPlaylists = emptyList()) }
+        persistArchiveNow()
+        showToast("已恢复全部归档歌单")
+    }
+
+    fun clearArchive(clearTracks: Boolean, clearPlaylists: Boolean) {
+        _uiState.update { st ->
+            st.copy(
+                archivedTracks = if (clearTracks) emptyList() else st.archivedTracks,
+                archivedPlaylists = if (clearPlaylists) emptyList() else st.archivedPlaylists,
+            )
+        }
+        persistArchiveNow()
+        showToast("已清空归档记录")
+    }
+
+    fun toggleLyricWordSweep() {
+        val next = !_uiState.value.lyricWordSweepEnabled
+        prefs.edit().putBoolean("lyric_word_sweep_enabled", next).apply()
+        _uiState.update { it.copy(lyricWordSweepEnabled = next) }
+        lyricsView?.setWordAnimationOptions(next, _uiState.value.lyricWordFloatEnabled)
+    }
+
+    fun toggleLyricWordFloat() {
+        val next = !_uiState.value.lyricWordFloatEnabled
+        prefs.edit().putBoolean("lyric_word_float_enabled", next).apply()
+        _uiState.update { it.copy(lyricWordFloatEnabled = next) }
+        lyricsView?.setWordAnimationOptions(_uiState.value.lyricWordSweepEnabled, next)
+    }
+
+    fun disableLyricWordAnimation() {
+        prefs.edit()
+            .putBoolean("lyric_word_sweep_enabled", false)
+            .putBoolean("lyric_word_float_enabled", false)
+            .apply()
+        _uiState.update { it.copy(lyricWordSweepEnabled = false, lyricWordFloatEnabled = false) }
+        lyricsView?.setWordAnimationOptions(sweepEnabled = false, floatEnabled = false)
     }
 
     fun removeLocalTrack(trackId: String) {

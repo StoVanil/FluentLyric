@@ -100,6 +100,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -398,7 +399,7 @@ fun NowPlayingDrawer(
         val hostBounds = remember(containerWPx, screenHeightPx) {
             MorphRect(left = 0f, top = 0f, width = containerWPx, height = screenHeightPx, cornerDp = 0f)
         }
-        val fallbackMiniContainer = remember(containerWPx, screenHeightPx, density) {
+        val fallbackMiniContainer = remember(containerWPx, screenHeightPx, density, miniContainerCornerDp) {
             val pad = with(density) { 12.dp.toPx() }
             val h = with(density) { 64.dp.toPx() }
             MorphRect(
@@ -643,17 +644,18 @@ fun NowPlayingDrawer(
                 )
                 .clip(shellShape),
         ) {
-            // Shell Layer 1: Borderless acrylic blur matching MiniPlayer tone (zero border flash during expansion).
+            // Shell Layer 1: Borderless translucent acrylic blur matching MiniPlayer tone (zero border flash).
             if (sheetFrame.progress < 0.999f && !isClosingDrag) {
                 val miniSolidBase = if (FluentTheme.colors.isDark) FluentTheme.colors.layerFill else FluentTheme.colors.cardFill
                 val shellBg = lerp(miniSolidBase, darkBase, expandProgress.coerceIn(0f, 1f))
+                val baseAcrylicAlpha = if (FluentTheme.colors.isDark) 0.58f else 0.68f
                 FluentAcrylicSurface(
-                    acrylicEnabled = state.acrylicEnabled,
+                    acrylicEnabled = true,
                     hazeState = miniHazeState,
                     blurTarget = miniBlurTarget,
-                    blurRadius = 28.dp,
+                    blurRadius = 32.dp,
                     shape = shellShape,
-                    tintColor = shellBg.copy(alpha = (1f - sheetFrame.backgroundAlpha * 0.85f).coerceIn(0f, 1f)),
+                    tintColor = shellBg.copy(alpha = (baseAcrylicAlpha + (1f - baseAcrylicAlpha) * expandProgress * 0.3f) * (1f - sheetFrame.backgroundAlpha * 0.85f).coerceIn(0f, 1f)),
                     borderColor = Color.Transparent,
                     borderWidth = 0.dp,
                     showTopHighlight = false,
@@ -814,6 +816,8 @@ fun NowPlayingDrawer(
                                 acrylicEnabled = state.acrylicEnabled,
                                 acrylicEdgeColor = darkBase,
                                 lyricBlendMode = state.lyricBlendMode,
+                                wordSweepEnabled = state.lyricWordSweepEnabled,
+                                wordFloatEnabled = state.lyricWordFloatEnabled,
                                 blendSeedColor = seed,
                                 backdropLuminance = effectiveBackdropLuminance,
                                 hazeState = playerHazeState,
@@ -956,6 +960,8 @@ fun NowPlayingDrawer(
                                     acrylicEnabled = state.acrylicEnabled,
                                     acrylicEdgeColor = darkBase,
                                     lyricBlendMode = state.lyricBlendMode,
+                                    wordSweepEnabled = state.lyricWordSweepEnabled,
+                                    wordFloatEnabled = state.lyricWordFloatEnabled,
                                     blendSeedColor = seed,
                                     backdropLuminance = effectiveBackdropLuminance,
                                     hazeState = playerHazeState,
@@ -1248,6 +1254,8 @@ fun NowPlayingDrawer(
                             acrylicEnabled = state.acrylicEnabled,
                             acrylicEdgeColor = darkBase,
                             lyricBlendMode = state.lyricBlendMode,
+                            wordSweepEnabled = state.lyricWordSweepEnabled,
+                            wordFloatEnabled = state.lyricWordFloatEnabled,
                             blendSeedColor = seed,
                             backdropLuminance = effectiveBackdropLuminance,
                             hazeState = playerHazeState,
@@ -1279,7 +1287,8 @@ fun NowPlayingDrawer(
                             )
                         }
 
-                        val useLyricsHeaderCarousel = activeTab == 1 && tabMorphClamped > 0.998f && !hideMorphArtwork && chromeAlpha > 0.96f
+                        val useLyricsHeaderCarousel = activeTab == 1 && tabMorphClamped > 0.92f && !hideMorphArtwork && chromeAlpha > 0.96f
+                        val carouselCrossfadeAlpha = ((tabMorphClamped - 0.92f) / 0.08f).coerceIn(0f, 1f)
                         val prevQueueIdx = state.queue.peekPreviousIndex()
                         val nextQueueIdx = state.queue.peekNextIndex(autoAdvance = false)
                         val prevHeaderTrack = state.queue.items.getOrNull(prevQueueIdx)
@@ -1324,7 +1333,8 @@ fun NowPlayingDrawer(
                                     .fillMaxWidth()
                                     .padding(top = topReserveDp)
                                     .onSizeChanged { miniHeaderHeightPx = it.height }
-                                    .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 0.dp),
+                                    .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 0.dp)
+                                    .graphicsLayer { alpha = carouselCrossfadeAlpha },
                             ) { snap, isCenter, _ ->
                                 Row(
                                     modifier = Modifier
@@ -1421,7 +1431,8 @@ fun NowPlayingDrawer(
                                         translationY = -topShiftPx * (1f - chromeAlpha)
                                     }
                                     .pullDownToDismiss(onPullDrag, onPullRelease)
-                                    .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 0.dp),
+                                    .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 0.dp)
+                                    .graphicsLayer { alpha = carouselCrossfadeAlpha },
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -1439,7 +1450,11 @@ fun NowPlayingDrawer(
                         }
 
                         // Layer C: SINGLE shared Track Metadata + Actions morphing via GPU scale (zero text reflow jump!)
-                        val metaAlpha = if (useLyricsHeaderCarousel) 0f else (if (hideMorphArtwork && miniTitleRect != null) 0f else 1f) * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
+                        val morphSettledMetaAlpha = if (useLyricsHeaderCarousel) (1f - carouselCrossfadeAlpha) else 1f
+                        val flyingMetaFadeOut = if (hideMorphArtwork && miniTitleRect != null) {
+                            ((sheetFrame.progress - 0.88f) / 0.12f).coerceIn(0f, 1f)
+                        } else 1f
+                        val metaAlpha = morphSettledMetaAlpha * flyingMetaFadeOut * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
                         if (metaAlpha > 0.01f) {
                             val metaWidthDp = with(density) { metaWidthPx.toDp() }
                             val titleScale = 1f + (15f / 22f - 1f) * tabMorphClamped
@@ -1469,7 +1484,8 @@ fun NowPlayingDrawer(
                                     onAction = dispatchAction,
                                     onOpenArtist = onOpenArtist,
                                     onOpenAlbum = onOpenAlbum,
-                                    compact = tabMorphClamped > 0.5f,
+                                    compact = false,
+                                    compactFraction = tabMorphClamped,
                                     titleSizeOverride = 22.sp,
                                     artistSizeOverride = 14.sp,
                                     hideAlbumAndBadges = false,
@@ -1481,7 +1497,7 @@ fun NowPlayingDrawer(
                         }
 
                         // Layer D: SINGLE shared artwork morphing seamlessly between centered Cover & top-left 42dp slot
-                        val coverAlpha = if (useLyricsHeaderCarousel) 0f else (if (hideMorphArtwork) 0f else 1f) * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
+                        val coverAlpha = (if (useLyricsHeaderCarousel) (1f - carouselCrossfadeAlpha) else 1f) * (if (hideMorphArtwork) 0f else 1f) * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
                         if (activeTab == 0 && tabMorphClamped < 0.01f) {
                             Box(
                                 modifier = Modifier
@@ -1817,6 +1833,7 @@ fun NowPlayingDrawer(
                 val safeTargetTitleSp = activeTitleSp.coerceAtLeast(14f)
                 val safeTargetArtistSp = activeArtistSp.coerceAtLeast(12f)
                 val pClamped = expandProgress.coerceIn(0f, 1f)
+                val flyingTitleAlpha = if (pClamped >= 0.88f) ((1f - pClamped) / 0.12f).coerceIn(0f, 1f) else 1f
                 val flyingWidthPx = startTitle.width + (targetTitle.width - startTitle.width) * pClamped
                 val titleScale = ((14f + (safeTargetTitleSp - 14f) * expandProgress) / safeTargetTitleSp).coerceAtLeast(0.4f)
                 val artistScale = ((12f + (safeTargetArtistSp - 12f) * expandProgress) / safeTargetArtistSp).coerceAtLeast(0.4f)
@@ -1826,12 +1843,16 @@ fun NowPlayingDrawer(
                 Column(
                     modifier = Modifier
                         .offset { IntOffset(flyingTitle.left.roundToInt(), flyingTitle.top.roundToInt()) }
-                        .width(with(density) { flyingWidthPx.coerceAtLeast(48f).toDp() }),
+                        .width(with(density) { flyingWidthPx.coerceAtLeast(48f).toDp() })
+                        .graphicsLayer { alpha = flyingTitleAlpha },
                     verticalArrangement = Arrangement.spacedBy((1f + 2f * pClamped).dp),
                 ) {
                     FluentText(
                         text = currentTrack.displayTitle,
-                        style = FluentTheme.typography.titleLarge.copy(fontSize = safeTargetTitleSp.sp),
+                        style = FluentTheme.typography.titleLarge.copy(
+                            fontSize = safeTargetTitleSp.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
                         color = tColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2942,6 +2963,7 @@ private fun TrackMetaBlock(
     onOpenArtist: () -> Unit = {},
     onOpenAlbum: () -> Unit = {},
     compact: Boolean,
+    compactFraction: Float = if (compact) 1f else 0f,
     titleSizeOverride: TextUnit = TextUnit.Unspecified,
     artistSizeOverride: TextUnit = TextUnit.Unspecified,
     hideAlbumAndBadges: Boolean = false,
@@ -2950,15 +2972,16 @@ private fun TrackMetaBlock(
     albumSuffixAlpha: Float = 1f,
 ) {
     val currentTrack = state.queue.currentTrack
-    val titleStyle = (if (compact) FluentTheme.typography.title else FluentTheme.typography.titleLarge).let {
+    val cf = compactFraction.coerceIn(0f, 1f)
+    val titleStyle = FluentTheme.typography.titleLarge.let {
         if (titleSizeOverride != TextUnit.Unspecified) it.copy(fontSize = titleSizeOverride) else it
     }
-    val artistStyle = (if (compact) FluentTheme.typography.caption else FluentTheme.typography.subtitle).let {
+    val artistStyle = FluentTheme.typography.subtitle.let {
         if (artistSizeOverride != TextUnit.Unspecified) it.copy(fontSize = artistSizeOverride) else it
     }
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp),
+        verticalArrangement = Arrangement.spacedBy((5f - 2f * cf).dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3057,6 +3080,7 @@ private fun TrackMetaBlock(
                     whitePalette = whitePalette,
                     accentLightColor = accentLightColor,
                     compact = compact,
+                    compactFraction = cf,
                     onAction = onAction,
                 )
             }
@@ -3111,12 +3135,14 @@ internal fun TitleRightActionButtons(
     whitePalette: ImmersiveWhitePalette,
     accentLightColor: Color,
     compact: Boolean,
+    compactFraction: Float = if (compact) 1f else 0f,
     onAction: (PlayerActionButton) -> Unit,
 ) {
     val currentNcmId = state.queue.currentTrack?.ncmSongId
     val isFav = currentNcmId != null && currentNcmId in state.activeFavoriteSongIds
-    val btnSize = if (compact) 34.dp else 38.dp
-    val iconSize = if (compact) 18.dp else 20.dp
+    val cf = compactFraction.coerceIn(0f, 1f)
+    val btnSize = (38f - 4f * cf).dp
+    val iconSize = (20f - 2f * cf).dp
     val haptic = LocalHapticFeedback.current
     val heartBounce = remember { Animatable(1f) }
     var lastFavState by remember(currentNcmId) { mutableStateOf(isFav) }

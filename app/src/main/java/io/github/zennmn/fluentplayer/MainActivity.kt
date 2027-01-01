@@ -152,6 +152,7 @@ import io.github.zennmn.fluentplayer.ui.components.FluentBottomSheet
 import io.github.zennmn.fluentplayer.ui.components.FluentNcmWebViewLoginDialog
 import io.github.zennmn.fluentplayer.ui.components.profile
 import io.github.zennmn.fluentplayer.ui.components.FluentAudioQualitySheet
+import io.github.zennmn.fluentplayer.ui.components.FluentArchiveSheet
 import io.github.zennmn.fluentplayer.ui.components.FluentAudioTagsSheet
 import io.github.zennmn.fluentplayer.ui.components.FluentCustomizeButtonsSheet
 import io.github.zennmn.fluentplayer.ui.components.FluentDivider
@@ -420,6 +421,7 @@ private fun FluentPlayerApp(
     var showListeningStatsSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var showDownloadManageSheet by remember { mutableStateOf(false) }
+    var showArchiveSheet by remember { mutableStateOf(false) }
     var downloadTargetSong by remember { mutableStateOf<NcmSong?>(null) }
 
     // Save last playback progress on stop and reconcile background track switches on resume
@@ -606,6 +608,7 @@ private fun FluentPlayerApp(
                                                     showListeningStatsSheet = true
                                                 },
                                                 onOpenDownloads = { showDownloadManageSheet = true },
+                                                onOpenArchive = { showArchiveSheet = true },
                                                 onOpenSleepTimer = { showSleepTimerSheet = true },
                                                 onRequestDownload = { song -> downloadTargetSong = song },
                                                 onExportBackup = { exportBackupLauncher.launch("FluentLyric-backup.zip") },
@@ -729,6 +732,7 @@ private fun FluentPlayerApp(
                                                     showListeningStatsSheet = true
                                                 },
                                                 onOpenDownloads = { showDownloadManageSheet = true },
+                                                onOpenArchive = { showArchiveSheet = true },
                                                 onOpenSleepTimer = { showSleepTimerSheet = true },
                                                 onRequestDownload = { song -> downloadTargetSong = song },
                                                 onExportBackup = { exportBackupLauncher.launch("FluentLyric-backup.zip") },
@@ -837,6 +841,7 @@ private fun FluentPlayerApp(
                                             showListeningStatsSheet = true
                                         },
                                         onOpenDownloads = { showDownloadManageSheet = true },
+                                        onOpenArchive = { showArchiveSheet = true },
                                         onOpenSleepTimer = { showSleepTimerSheet = true },
                                         onRequestDownload = { song -> downloadTargetSong = song },
                                         onExportBackup = { exportBackupLauncher.launch("FluentLyric-backup.zip") },
@@ -999,6 +1004,13 @@ private fun FluentPlayerApp(
                                 )
                                 val quickDrawerEntries = listOf(
                                     DrawerNavEntry("queue", "播放队列", FluentIcons.Queue, false, onClick = { showQueueSheet = true }),
+                                    DrawerNavEntry(
+                                        id = "archive",
+                                        label = "归档 (${state.archivedTracks.size + state.archivedPlaylists.size})",
+                                        icon = FluentIcons.FolderOpen,
+                                        selected = false,
+                                        onClick = { showArchiveSheet = true },
+                                    ),
                                     DrawerNavEntry("stats", "听歌统计", FluentIcons.TopList, false, onClick = {
                                         viewModel.refreshListeningStats(fetchNetease = true)
                                         showListeningStatsSheet = true
@@ -1110,7 +1122,7 @@ private fun FluentPlayerApp(
                             viewModel.selectTrack(id, autoPlay = true)
                             showQueueSheet = false
                         },
-                        onRemoveTrack = { id -> viewModel.removeTrack(id) },
+                        onRemoveTrack = { id -> viewModel.archiveTrackFromQueue(id, "播放队列", "queue") },
                         onClearQueue = {
                             viewModel.clearQueue()
                             showQueueSheet = false
@@ -1122,6 +1134,19 @@ private fun FluentPlayerApp(
                         onMoveItem = { from, to -> viewModel.moveQueueItem(from, to) },
                         onShuffleUpcoming = { viewModel.shuffleQueueUpcoming() },
                         onClearExceptCurrent = { viewModel.clearQueueExceptCurrent() },
+                    )
+
+                    FluentArchiveSheet(
+                        visible = showArchiveSheet,
+                        archivedTracks = state.archivedTracks,
+                        archivedPlaylists = state.archivedPlaylists,
+                        onDismiss = { showArchiveSheet = false },
+                        onRestoreTrack = { viewModel.restoreArchivedTrack(it) },
+                        onRestorePlaylist = { viewModel.restoreArchivedPlaylist(it) },
+                        onRestoreAllTracks = { viewModel.restoreAllArchivedTracks() },
+                        onRestoreAllPlaylists = { viewModel.restoreAllArchivedPlaylists() },
+                        onClearTracks = { viewModel.clearArchive(clearTracks = true, clearPlaylists = false) },
+                        onClearPlaylists = { viewModel.clearArchive(clearTracks = false, clearPlaylists = true) },
                     )
 
                     FluentAudioTagsSheet(
@@ -1542,6 +1567,7 @@ private fun MainHostWithEntityDetail(
     onOpenAbout: () -> Unit,
     onOpenStats: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onOpenArchive: () -> Unit = {},
     onOpenSleepTimer: () -> Unit = {},
     onRequestDownload: (NcmSong) -> Unit = {},
     onExportBackup: () -> Unit = {},
@@ -1768,6 +1794,7 @@ private fun MainTabContent(
     onOpenAbout: () -> Unit,
     onOpenStats: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onOpenArchive: () -> Unit = {},
     onOpenSleepTimer: () -> Unit = {},
     onRequestDownload: (NcmSong) -> Unit = {},
     onExportBackup: () -> Unit = {},
@@ -1803,8 +1830,12 @@ private fun MainTabContent(
                 onLoadDemo = { viewModel.loadDemoTrack(autoPlay = false) },
                 onSelectTrack = onSelectTrack,
                 onOpenTrackTags = onOpenTrackTags,
-                onRemoveTrack = { id -> viewModel.removeLocalTrack(id) },
+                onRemoveTrack = { id -> viewModel.archiveTrackFromQueue(id, "本地曲库", "library") },
                 onPlayNext = { track -> viewModel.playLocalTrackNext(track) },
+                inlineArchiveUndos = state.inlineArchiveUndos,
+                onUndoInlineArchive = { key -> viewModel.undoInlineArchive(key) },
+                onOpenArchive = onOpenArchive,
+                archivedCount = state.archivedTracks.size + state.archivedPlaylists.size,
                 heroTitleBarEnabled = state.heroTitleBarEnabled,
                 heroBannerMode = state.heroBannerMode,
                 heroBannerBitmap = heroBannerBitmap,
@@ -1822,6 +1853,7 @@ private fun MainTabContent(
                 onSongStarted = onExpandPlayer,
                 onOpenStats = onOpenStats,
                 onOpenDownloads = onOpenDownloads,
+                onOpenArchive = onOpenArchive,
                 onRequestDownload = onRequestDownload,
                 heroBannerBitmap = heroBannerBitmap,
                 onOpenDrawer = onOpenDrawer,

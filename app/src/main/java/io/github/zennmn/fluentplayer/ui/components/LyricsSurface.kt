@@ -59,6 +59,8 @@ fun LyricsSurface(
     acrylicEnabled: Boolean = true,
     acrylicEdgeColor: Color = Color(0xFF141820),
     lyricBlendMode: LyricBlendMode = LyricBlendMode.MEILOX_PLUS,
+    wordSweepEnabled: Boolean = true,
+    wordFloatEnabled: Boolean = true,
     blendSeedColor: Color = Color.White,
     backdropLuminance: Float = 0.25f,
     hazeState: HazeState? = null,
@@ -90,6 +92,8 @@ fun LyricsSurface(
     var lastBlendMode by remember { mutableStateOf<LyricBlendMode?>(null) }
     var lastBlendSeedArgb by remember { mutableIntStateOf(0) }
     var lastBlendLum by remember { mutableFloatStateOf(-1f) }
+    var lastWordSweep by remember { mutableStateOf<Boolean?>(null) }
+    var lastWordFloat by remember { mutableStateOf<Boolean?>(null) }
 
     DisposableEffect(lyricsView) {
         viewModel.bindLyricsView(lyricsView)
@@ -208,6 +212,11 @@ fun LyricsSurface(
                 if (lastLight != lightweightMode) {
                     lastLight = lightweightMode
                     lyricsView.setLightweightMode(lightweightMode)
+                }
+                if (lastWordSweep != wordSweepEnabled || lastWordFloat != wordFloatEnabled) {
+                    lastWordSweep = wordSweepEnabled
+                    lastWordFloat = wordFloatEnabled
+                    lyricsView.setWordAnimationOptions(wordSweepEnabled, wordFloatEnabled)
                 }
                 val seedArgb = blendSeedColor.toArgb()
                 if (lastBlendMode != lyricBlendMode || lastBlendSeedArgb != seedArgb ||

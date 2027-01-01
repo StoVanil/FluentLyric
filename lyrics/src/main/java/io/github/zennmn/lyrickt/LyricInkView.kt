@@ -76,6 +76,11 @@ internal class LyricInkView(
         val glyphs = ArrayList<Glyph>()
         var inkBounds = InkBounds(0f, 0f)
         var sweep: LyricSweepBand? = null
+        var cachedFadeLeft: Float = Float.NaN
+        var cachedFadeRight: Float = Float.NaN
+        var cachedBrightArgb: Int = 0
+        var cachedDarkArgb: Int = 0
+        var cachedShader: LinearGradient? = null
     }
     private data class InkBounds(val left: Float, val width: Float)
 
@@ -295,11 +300,20 @@ internal class LyricInkView(
     private val texturePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { color = Color.WHITE }
     private val glowPaint = Paint(texturePaint)
     private var blendColors: LyricBlendColors = computeLyricBlendColors(LyricBlendMode.OFF, Color.WHITE, 0.25f)
+    private var wordSweepEnabled: Boolean = true
+    private var wordFloatEnabled: Boolean = true
 
     fun setBlendColors(colors: LyricBlendColors) {
         if (blendColors == colors) return
         blendColors = colors
         if (isStatic) applyStaticColors()
+        invalidate()
+    }
+
+    fun setWordAnimationOptions(sweepEnabled: Boolean, floatEnabled: Boolean) {
+        if (wordSweepEnabled == sweepEnabled && wordFloatEnabled == floatEnabled) return
+        wordSweepEnabled = sweepEnabled
+        wordFloatEnabled = floatEnabled
         invalidate()
     }
     private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
@@ -2191,28 +2205,36 @@ internal class LyricInkView(
         val darkRgb = if (block.pronunciation) blendColors.annotationRgb else blendColors.inactiveRgb
         val scaledBrightAlpha = (palette.bright * blendColors.activeAlphaScale).roundToInt().coerceIn(0, 255)
         val scaledDarkAlpha = (palette.dark * blendColors.inactiveAlphaScale).roundToInt().coerceIn(0, 255)
-        val textureAlpha = applyInkMask(
-            texturePaint, band.sweep, sample,
-            scaledBrightAlpha, scaledDarkAlpha, brightRgb, darkRgb, left, right,
-        )
+        val effectiveSample = if (wordSweepEnabled) sample else null
+        val sweepFallbackBright = if (!wordSweepEnabled && active) scaledBrightAlpha else scaledDarkAlpha
+        val textureAlpha = if (wordSweepEnabled) {
+            applyInkMask(
+                texturePaint, band, band.sweep, effectiveSample,
+                scaledBrightAlpha, scaledDarkAlpha, brightRgb, darkRgb, left, right,
+            )
+        } else {
+            texturePaint.shader = null
+            texturePaint.color = argbWithAlpha(if (active) brightRgb else darkRgb, 255)
+            sweepFallbackBright
+        }
         val gradient = texturePaint.shader
         // The resting copy in AMLL has no shadow. Giving the glow its resting
         // alpha would keep a visible halo right up to the end of the fade.
         val glowAlpha = when {
-            !animated || band.glyphs.first().emphasis == null || palette.maskBright == 0 -> 0
+            !animated || !wordSweepEnabled || band.glyphs.first().emphasis == null || palette.maskBright == 0 -> 0
             palette.dim == 0 -> {
                 glowPaint.color = argbWithAlpha(blendColors.glowRgb, 255)
                 glowPaint.shader = if (gradient != null && blendColors.glowRgb == brightRgb && brightRgb == darkRgb) gradient else null
-                if (glowPaint.shader == null && sample != null && band.sweep != null) {
+                if (glowPaint.shader == null && effectiveSample != null && band.sweep != null) {
                     applyInkMask(
-                        glowPaint, band.sweep, sample,
+                        glowPaint, band, band.sweep, effectiveSample,
                         scaledBrightAlpha, scaledDarkAlpha,
                         blendColors.glowRgb, blendColors.glowRgb, left, right,
                     )
                 } else textureAlpha
             }
             else -> applyInkMask(
-                glowPaint, band.sweep, sample,
+                glowPaint, band, band.sweep, effectiveSample,
                 palette.maskBright, palette.maskDark,
                 blendColors.glowRgb, blendColors.glowRgb, left, right,
             )
@@ -2222,14 +2244,18 @@ internal class LyricInkView(
         val pivotY = band.baseline + (block.paint.ascent() + block.paint.descent()) / 2f
         val warmHalo = canvas.isHardwareAccelerated && !reduceMotion
         var hasRetiringMotion = false
+        var hasActiveFloatMotion = false
         for (glyphIndex in band.glyphs.indices) {
             val glyph = band.glyphs[glyphIndex]
             val emphasis = glyph.emphasis
-            val animationEnabled = glyph.animated && animated
+            val animationEnabled = glyph.animated && animated && wordFloatEnabled
             val emphasisStart = emphasis?.timing?.delayForCharacter(glyph.index) ?: Double.POSITIVE_INFINITY
             val emphasisFrame = if (emphasis != null && animationEnabled && ordinaryTime > emphasisStart) {
                 if (retirement != null && emphasisTime - emphasisStart < emphasis.timing.floatDurationMs) {
                     hasRetiringMotion = true
+                }
+                if (emphasisTime - emphasisStart < emphasis.timing.floatDurationMs + 80.0) {
+                    hasActiveFloatMotion = true
                 }
                 AmllWordMotion.emphasis(emphasisTime, emphasis.timing, glyph.index, emphasis.count, block.backing)
             } else null
@@ -2238,15 +2264,19 @@ internal class LyricInkView(
                 val sampleTime = if (retirement == null) ordinaryTime else minOf(ordinaryTime, glyph.liftEnd) - returningFor
                 if (sampleTime > glyph.liftStart) {
                     if (retirement != null) hasRetiringMotion = true
-                    AmllWordMotion.normalFloatYEm(sampleTime, glyph.liftStart, glyph.liftDuration, block.backing)
+                    if (sampleTime <= glyph.liftEnd + 80.0) hasActiveFloatMotion = true
+                    val rawLift = AmllWordMotion.normalFloatYEm(sampleTime, glyph.liftStart, glyph.liftDuration, block.backing)
+                    val ramp = ((sampleTime - glyph.liftStart) / 95.0).toFloat().coerceIn(0f, 1f)
+                    val smoothRamp = ramp * ramp * (3f - 2f * ramp)
+                    rawLift * smoothRamp
                 } else 0f
             } else 0f
             val scale = emphasisFrame?.scale ?: 1f
             val shiftX = if (emphasisFrame == null) 0f else
                 (glyph.x + glyph.width / 2f) * (1f - scale) + em * emphasisFrame.translateXEm * scale
-            val wordFloatBoost = if (block.backing) 1.55f else 2.5f
+            val wordFloatBoost = if (block.backing) 1.25f else 1.65f
             val shiftY = if (emphasisFrame == null) em * lift * wordFloatBoost else
-                pivotY * (1f - scale) + em * (emphasisFrame.floatYEm * 1.45f + emphasisFrame.translateYEm * scale)
+                pivotY * (1f - scale) + em * (emphasisFrame.floatYEm * 1.25f + emphasisFrame.translateYEm * scale)
             if (emphasisFrame != null && glowAlpha != 0) {
                 glyph.ink.drawHalo(canvas, glowPaint, glowAlpha, emphasisFrame.glowAlpha,
                     em * emphasisFrame.glowRadiusEm, scale, shiftX, shiftY, retainTexture = keepGlyphTextures)
@@ -2270,12 +2300,13 @@ internal class LyricInkView(
         texturePaint.shader = null
         glowPaint.shader = null
         canvas.restoreToCount(saved)
-        return hasRetiringMotion
+        return hasRetiringMotion || hasActiveFloatMotion
     }
 
-    /** Projects the same moving feather into each band with smooth RGB color blending. */
+    /** Projects the same moving feather into each band with cached LinearGradient shader reuse. */
     private fun applyInkMask(
         paint: Paint,
+        band: Band,
         sweep: LyricSweepBand?,
         sample: LyricSweepSample?,
         brightAlpha: Int,
@@ -2301,13 +2332,31 @@ internal class LyricInkView(
             paint.color = argbWithAlpha(brightRgb, 255)
             return brightAlpha
         }
+        val brightArgb = argbWithAlpha(brightRgb, brightAlpha)
+        val darkArgb = argbWithAlpha(darkRgb, darkAlpha)
+        val reuseShader = band.cachedShader != null &&
+            band.cachedBrightArgb == brightArgb &&
+            band.cachedDarkArgb == darkArgb &&
+            abs(band.cachedFadeLeft - fadeLeft) < 0.35f &&
+            abs(band.cachedFadeRight - fadeRight) < 0.35f
+        val shader = if (reuseShader) {
+            band.cachedShader!!
+        } else {
+            LinearGradient(
+                fadeLeft, 0f, fadeRight, 0f,
+                brightArgb,
+                darkArgb,
+                Shader.TileMode.CLAMP,
+            ).also {
+                band.cachedFadeLeft = fadeLeft
+                band.cachedFadeRight = fadeRight
+                band.cachedBrightArgb = brightArgb
+                band.cachedDarkArgb = darkArgb
+                band.cachedShader = it
+            }
+        }
         paint.color = Color.WHITE
-        paint.shader = LinearGradient(
-            fadeLeft, 0f, fadeRight, 0f,
-            argbWithAlpha(brightRgb, brightAlpha),
-            argbWithAlpha(darkRgb, darkAlpha),
-            Shader.TileMode.CLAMP,
-        )
+        paint.shader = shader
         return 255
     }
 

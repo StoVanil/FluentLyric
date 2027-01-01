@@ -1679,6 +1679,22 @@ open class NativeLyricsView @JvmOverloads constructor(
         invalidate()
     }
 
+    private var wordSweepEnabled: Boolean = true
+    private var wordFloatEnabled: Boolean = true
+
+    fun setWordAnimationOptions(sweepEnabled: Boolean, floatEnabled: Boolean) {
+        if (wordSweepEnabled == sweepEnabled && wordFloatEnabled == floatEnabled) return
+        wordSweepEnabled = sweepEnabled
+        wordFloatEnabled = floatEnabled
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child is LyricInkView) {
+                child.setWordAnimationOptions(sweepEnabled, floatEnabled)
+            }
+        }
+        invalidate()
+    }
+
     private fun rebuildBlendLayerPaint() {
         if (!blendColors.useOpticalLayerBlend || lightweightMode) {
             blendLayerPaint = null
@@ -2081,6 +2097,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                     view.preparedBreaks = preparedBreaks.orEmpty()
                     view.protectedPhrases = protectedPhrases
                     view.setBlendColors(blendColors)
+                    view.setWordAnimationOptions(wordSweepEnabled, wordFloatEnabled)
                     view.setTypography(typography)
                     view.refreshTypeface(typefaceRevision)
                     updateSpacing(view, position, document?.timing ?: "None")

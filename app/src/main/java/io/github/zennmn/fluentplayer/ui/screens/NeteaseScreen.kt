@@ -84,6 +84,7 @@ import io.github.zennmn.fluentplayer.ui.components.FluentBadge
 import io.github.zennmn.fluentplayer.ui.components.FluentCard
 import io.github.zennmn.fluentplayer.ui.components.FluentCollapsingHeroHeader
 import io.github.zennmn.fluentplayer.ui.components.FluentIcon
+import io.github.zennmn.fluentplayer.ui.components.FluentInlineArchiveUndoCard
 import io.github.zennmn.fluentplayer.ui.components.LiveHeroLyric
 import io.github.zennmn.fluentplayer.ui.components.rememberPlaybackProgress
 import io.github.zennmn.fluentplayer.ui.components.FluentPivotTabs
@@ -122,6 +123,7 @@ fun NeteaseScreen(
     onSongStarted: () -> Unit,
     onOpenStats: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onOpenArchive: () -> Unit = {},
     onRequestDownload: (NcmSong) -> Unit = {},
     heroBannerBitmap: Bitmap? = null,
     onOpenDrawer: (() -> Unit)? = null,
@@ -564,10 +566,12 @@ fun NeteaseScreen(
                                 )
                             }
                         } else {
-                            val visiblePlaylists = remember(state.ncmUserPlaylists, accountLikedPlaylist?.id) {
+                            val archivedPlaylistIds = remember(state.archivedPlaylists) {
+                                state.archivedPlaylists.mapTo(HashSet()) { it.playlistId }
+                            }
+                            val visiblePlaylists = remember(state.ncmUserPlaylists, accountLikedPlaylist?.id, archivedPlaylistIds) {
                                 val hideId = accountLikedPlaylist?.id
-                                if (hideId != null) state.ncmUserPlaylists.filterNot { it.id == hideId }
-                                else state.ncmUserPlaylists
+                                state.ncmUserPlaylists.filterNot { it.id == hideId || it.id in archivedPlaylistIds }
                             }
                             NcmPlaylistCollection(
                                 playlists = visiblePlaylists,
@@ -575,6 +579,19 @@ fun NeteaseScreen(
                                 revealOrigin = state.cardRevealOrigin,
                                 contentPadding = PaddingValues(bottom = listBottomPad),
                                 viewModel = viewModel,
+                                inlineUndos = state.inlineArchiveUndos.filter { it.scopeKey == "playlists" },
+                                onUndoInline = { key -> viewModel.undoInlineArchive(key) },
+                                onOpenArchive = onOpenArchive,
+                                onArchivePlaylist = { pl, idx ->
+                                    viewModel.archivePlaylist(
+                                        playlistId = pl.id,
+                                        name = pl.name,
+                                        coverUrl = pl.coverUrl,
+                                        trackCount = pl.trackCount,
+                                        isLocal = false,
+                                        originalIndex = idx,
+                                    )
+                                },
                                 onClick = { viewModel.openNcmPlaylist(it) },
                                 modifier = Modifier.weight(1f),
                             )
@@ -927,6 +944,7 @@ fun NeteaseScreen(
                                     current = cur.main.text,
                                     next = lines.getOrNull(idx + 1)?.main?.text.orEmpty(),
                                     progress = frac,
+                                    lineIndex = idx,
                                 )
                             }
                         }
@@ -1086,6 +1104,10 @@ private fun NcmPlaylistCollection(
     revealOrigin: CardRevealOrigin,
     contentPadding: PaddingValues,
     viewModel: PlayerViewModel,
+    inlineUndos: List<io.github.zennmn.fluentplayer.InlineArchiveUndoItem> = emptyList(),
+    onUndoInline: (String) -> Unit = {},
+    onOpenArchive: () -> Unit = {},
+    onArchivePlaylist: ((NcmPlaylist, Int) -> Unit)? = null,
     onClick: (NcmPlaylist) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1101,17 +1123,40 @@ private fun NcmPlaylistCollection(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (inlineUndos.isNotEmpty()) {
+                gridItemsIndexed(inlineUndos, key = { _, u -> "pl_undo_${u.key}" }, contentType = { _, _ -> "inline_undo" }) { _, undo ->
+                    FluentInlineArchiveUndoCard(
+                        title = undo.title,
+                        subtitle = undo.subtitle,
+                        onUndo = { onUndoInline(undo.key) },
+                        onOpenArchive = onOpenArchive,
+                        compactSquare = true,
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+            }
             gridItemsIndexed(playlists, key = { _, it -> it.id }, contentType = { _, _ -> "ncm_playlist" }) { index, pl ->
-                NcmPlaylistCard(
-                    playlist = pl,
-                    viewModel = viewModel,
-                    compactRow = false,
-                    lowResArtwork = velocity.isFastScrolling,
-                    onClick = { onClick(pl) },
-                    modifier = Modifier
-                        .animateItem()
-                        .fluentCardReveal(pl.id, index, columns, revealOrigin, revealedKeys = revealedKeys, scrollSpeedDpPerSec = velocity.scrollSpeedDpPerSec),
-                )
+                val animMod = Modifier
+                    .animateItem()
+                    .fluentCardReveal(pl.id, index, columns, revealOrigin, revealedKeys = revealedKeys, scrollSpeedDpPerSec = velocity.scrollSpeedDpPerSec)
+                FluentSwipeSongRow(
+                    itemKey = "pl_${pl.id}",
+                    canSwipeRight = false,
+                    canSwipeLeft = onArchivePlaylist != null,
+                    leftLabel = "归档",
+                    onSwipeLeft = { onArchivePlaylist?.invoke(pl, index) },
+                    isArchiveStyle = true,
+                    cornerRadius = 10.dp,
+                    modifier = animMod,
+                ) {
+                    NcmPlaylistCard(
+                        playlist = pl,
+                        viewModel = viewModel,
+                        compactRow = false,
+                        lowResArtwork = velocity.isFastScrolling,
+                        onClick = { onClick(pl) },
+                    )
+                }
             }
         }
     } else {
@@ -1124,17 +1169,39 @@ private fun NcmPlaylistCollection(
             contentPadding = contentPadding,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (inlineUndos.isNotEmpty()) {
+                itemsIndexed(inlineUndos, key = { _, u -> "pl_undo_${u.key}" }, contentType = { _, _ -> "inline_undo" }) { _, undo ->
+                    FluentInlineArchiveUndoCard(
+                        title = undo.title,
+                        subtitle = undo.subtitle,
+                        onUndo = { onUndoInline(undo.key) },
+                        onOpenArchive = onOpenArchive,
+                        compactSquare = false,
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+            }
             itemsIndexed(playlists, key = { _, it -> it.id }, contentType = { _, _ -> "ncm_playlist" }) { index, pl ->
-                NcmPlaylistCard(
-                    playlist = pl,
-                    viewModel = viewModel,
-                    compactRow = true,
-                    lowResArtwork = velocity.isFastScrolling,
-                    onClick = { onClick(pl) },
-                    modifier = Modifier
-                        .animateItem()
-                        .fluentCardReveal(pl.id, index, 1, revealOrigin, revealedKeys = revealedKeys, scrollSpeedDpPerSec = velocity.scrollSpeedDpPerSec),
-                )
+                val animMod = Modifier
+                    .animateItem()
+                    .fluentCardReveal(pl.id, index, 1, revealOrigin, revealedKeys = revealedKeys, scrollSpeedDpPerSec = velocity.scrollSpeedDpPerSec)
+                FluentSwipeSongRow(
+                    itemKey = "pl_${pl.id}",
+                    canSwipeRight = false,
+                    canSwipeLeft = onArchivePlaylist != null,
+                    leftLabel = "收入归档",
+                    onSwipeLeft = { onArchivePlaylist?.invoke(pl, index) },
+                    isArchiveStyle = true,
+                    modifier = animMod,
+                ) {
+                    NcmPlaylistCard(
+                        playlist = pl,
+                        viewModel = viewModel,
+                        compactRow = true,
+                        lowResArtwork = velocity.isFastScrolling,
+                        onClick = { onClick(pl) },
+                    )
+                }
             }
         }
     }
@@ -1198,17 +1265,29 @@ private fun NcmSongList(
                     .animateItem()
                     .fluentCardReveal(song.id, index, columns, revealOrigin, revealedKeys = revealedKeys, scrollSpeedDpPerSec = velocity.scrollSpeedDpPerSec)
                 if (compactGridCard) {
-                    NcmSongGridCard(
-                        song = song,
-                        isCurrent = song.id == currentNcmId,
-                        isFavorite = song.id in favoriteIds,
-                        viewModel = viewModel,
-                        lowResArtwork = velocity.isFastScrolling,
-                        onClick = { onPlay(song) },
-                        onToggleFavorite = { onToggleFavorite(song) },
-                        onEnqueue = { onEnqueue(song) },
+                    FluentSwipeSongRow(
+                        itemKey = "ncm_grid_${song.id}",
+                        canSwipeRight = true,
+                        rightLabel = "下一首",
+                        onSwipeRight = { onPlayNext(song) },
+                        canSwipeLeft = onSwipeRemove != null,
+                        leftLabel = if (leftSwipeLabel == "移除") "归档" else leftSwipeLabel,
+                        onSwipeLeft = { onSwipeRemove?.invoke(song) },
+                        isArchiveStyle = true,
+                        cornerRadius = 10.dp,
                         modifier = animMod,
-                    )
+                    ) {
+                        NcmSongGridCard(
+                            song = song,
+                            isCurrent = song.id == currentNcmId,
+                            isFavorite = song.id in favoriteIds,
+                            viewModel = viewModel,
+                            lowResArtwork = velocity.isFastScrolling,
+                            onClick = { onPlay(song) },
+                            onToggleFavorite = { onToggleFavorite(song) },
+                            onEnqueue = { onEnqueue(song) },
+                        )
+                    }
                 } else {
                     NcmSongRow(
                         song = song,

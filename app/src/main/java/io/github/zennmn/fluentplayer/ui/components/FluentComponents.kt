@@ -1476,8 +1476,8 @@ fun FluentBottomSheet(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
-                    )
-                    .navigationBarsPadding(),
+                    ),
+                applyNavigationBarPaddingInside = true,
                 content = {
                     if (!subtitle.isNullOrBlank()) {
                         FluentText(
@@ -1577,8 +1577,9 @@ fun FluentSwipeSongRow(
     rightLabel: String = "下一首播放",
     onSwipeRight: (() -> Unit)? = null,
     canSwipeLeft: Boolean = true,
-    leftLabel: String = "删除",
+    leftLabel: String = "归档",
     onSwipeLeft: (() -> Unit)? = null,
+    isArchiveStyle: Boolean = true,
     enabled: Boolean = true,
     cornerRadius: Dp = FluentTheme.shapes.cardRadius,
     modifier: Modifier = Modifier,
@@ -1638,10 +1639,11 @@ fun FluentSwipeSongRow(
         } else if (dx < -2f && allowLeft) {
             val progress = (-dx / thresholdPx).coerceIn(0f, 1f)
             val iconScale = 0.8f + 0.28f * progress
+            val leftBaseColor = if (isArchiveStyle) Color(0xFFD9952B) else colors.danger
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(colors.danger.copy(alpha = 0.16f + 0.68f * progress), shape)
+                    .background(leftBaseColor.copy(alpha = 0.16f + 0.68f * progress), shape)
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.CenterEnd,
             ) {
@@ -1652,13 +1654,13 @@ fun FluentSwipeSongRow(
                     FluentText(
                         text = leftLabel,
                         style = FluentTheme.typography.caption,
-                        color = if (progress >= 0.99f) Color.White else colors.danger,
+                        color = if (progress >= 0.99f) Color.White else leftBaseColor,
                         maxLines = 1,
                     )
                     FluentIcon(
-                        imageVector = FluentIcons.Close,
+                        imageVector = if (isArchiveStyle) FluentIcons.FolderOpen else FluentIcons.Close,
                         contentDescription = null,
-                        tint = if (progress >= 0.99f) Color.White else colors.danger,
+                        tint = if (progress >= 0.99f) Color.White else leftBaseColor,
                         modifier = Modifier
                             .size(17.dp)
                             .graphicsLayer { scaleX = iconScale; scaleY = iconScale },
@@ -1734,6 +1736,114 @@ fun FluentSwipeSongRow(
                 ),
         ) {
             content()
+        }
+    }
+}
+
+/**
+ * In-place inline undo card shown after swiping a track or playlist to archive.
+ * Supports both row cards and compact square grid cards.
+ */
+@Composable
+fun FluentInlineArchiveUndoCard(
+    title: String,
+    subtitle: String = "已收入归档",
+    onUndo: () -> Unit,
+    onOpenArchive: () -> Unit,
+    compactSquare: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FluentTheme.colors
+    val shape = RoundedCornerShape(10.dp)
+    if (compactSquare) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.cardFill, shape)
+                .border(1.dp, Color(0xFFD9952B).copy(alpha = 0.42f), shape)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            FluentIcon(
+                imageVector = FluentIcons.FolderOpen,
+                contentDescription = null,
+                tint = Color(0xFFD9952B),
+                modifier = Modifier.size(22.dp),
+            )
+            FluentText(
+                text = subtitle,
+                style = FluentTheme.typography.caption,
+                color = colors.textPrimary,
+                maxLines = 1,
+            )
+            FluentText(
+                text = title,
+                style = FluentTheme.typography.badge,
+                color = colors.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FluentAccentButton(
+                    onClick = onUndo,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    FluentText("撤销", style = FluentTheme.typography.badge, color = colors.onAccent)
+                }
+                FluentStandardButton(
+                    onClick = onOpenArchive,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    FluentText("归档", style = FluentTheme.typography.badge, color = colors.textPrimary)
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.cardFill, shape)
+                .border(1.dp, Color(0xFFD9952B).copy(alpha = 0.38f), shape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FluentIcon(
+                imageVector = FluentIcons.FolderOpen,
+                contentDescription = null,
+                tint = Color(0xFFD9952B),
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                FluentText(
+                    text = "$subtitle · $title",
+                    style = FluentTheme.typography.bodyStrong,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                FluentText(
+                    text = "5 秒后自动收起，可随时在归档抽屉恢复",
+                    style = FluentTheme.typography.badge,
+                    color = colors.textTertiary,
+                    maxLines = 1,
+                )
+            }
+            FluentStandardButton(
+                onClick = onOpenArchive,
+                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
+            ) {
+                FluentText("归档", style = FluentTheme.typography.caption, color = colors.textSecondary)
+            }
+            FluentAccentButton(
+                onClick = onUndo,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                FluentText("撤销", style = FluentTheme.typography.caption, color = colors.onAccent)
+            }
         }
     }
 }

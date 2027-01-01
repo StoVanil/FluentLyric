@@ -14,8 +14,17 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable, Optional
 
-TAG_RE = re.compile(r"^v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-(?P<stage>dev|beta|rc)\.?(?P<num>\d+))?$", re.IGNORECASE)
+TAG_RE = re.compile(
+    r"^v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)(?:-(?P<stage>dev|beta|rc)\.?(?P<num>\d+))?$",
+    re.IGNORECASE,
+)
 BUGFIX_RE = re.compile(r"(?i)(?:^|\s)(?:fix|hotfix|bugfix)(?:\([^)]*\))?:|修复|\bbug\b")
+FEATURE_RE = re.compile(r"(?i)(?:^|\s)(?:feat|refactor)(?:\([^)]*\))?:|新增|新功能|重构")
+ISSUE_REF_RE = re.compile(r"(?i)(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)")
+
+HOLD_MARKER = "[hold]"
+FORCE_BETA_MARKER = "[force-beta]"
+READY_STABLE_MARKER = "[ready-stable]"
 
 
 @dataclass(frozen=True)
@@ -71,6 +80,19 @@ def parse_iso_utc(raw: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def _is_non_app_file(path: str) -> bool:
+    norm = (path or "").replace("\\", "/").lstrip("./").lower()
+    if not norm:
+        return False
+    return (
+        norm.startswith("readme")
+        or norm.endswith(".md")
+        or norm.startswith(".github/")
+        or norm.startswith("docs/")
+        or norm == "license"
+    )
+
+
 def has_bugfix_commits(commit_messages: Iterable[str]) -> bool:
     for msg in commit_messages:
         first_line = (msg or "").splitlines()[0].strip() if msg else ""
@@ -79,40 +101,45 @@ def has_bugfix_commits(commit_messages: Iterable[str]) -> bool:
     return False
 
 
-def decide_promotion(
-    releases: list[dict],
+def has_feature_commits(commit_messages: Iterable[str]) -> bool:
+    for msg in commit_messages:
+        first_line = (msg or "").splitlines()[0].strip() if msg else ""
+        if FEATURE_RE.search(first_line) or FEATURE_RE.search(msg or ""):
+            return True
+    return False
+
+
+def _has_marker(texts: Iterable[str], marker: str) -> bool:
+    target = marker.lower()
+    return any(target in (t or "").lower() for t in texts)
+
+
+def _normalize_compare_result(raw) -> dict:
+    if isinstance(raw, dict):
+        return {
+            "messages": list(raw.get("messages") or []),
+            "files": list(raw.get("files") or []),
+            "closed_bug_issues": bool(raw.get("closed_bug_issues", False)),
+        }
+    return {
+        "messages": list(raw or []),
+        "files": [],
+        "closed_bug_issues": False,
+    }
+
+
+def _evaluate_base_version(
+    base_tuple: tuple[int, int, int],
+    base_items: list[tuple[ParsedTag, dict, datetime]],
     now_utc: datetime,
-    compare_fn: Callable[[str, str], list[str]],
+    compare_fn: Callable[[str, str], object],
     open_bug_issues: list[dict],
-    hold_stable: bool = False,
-    beta_delay_hours: int = 24,
-    stable_soak_hours: int = 24,
+    hold_stable: bool,
+    beta_delay_hours: int,
+    stable_soak_hours: int,
 ) -> PromotionDecision:
-    if now_utc.tzinfo is None:
-        now_utc = now_utc.replace(tzinfo=timezone.utc)
-    else:
-        now_utc = now_utc.astimezone(timezone.utc)
+    base_version = f"{base_tuple[0]}.{base_tuple[1]}.{base_tuple[2]}"
 
-    parsed_releases: list[tuple[ParsedTag, dict, datetime]] = []
-    for rel in releases:
-        if rel.get("draft"):
-            continue
-        parsed = parse_tag(str(rel.get("tag_name", "")))
-        if not parsed:
-            continue
-        published_raw = rel.get("published_at") or rel.get("created_at")
-        if not published_raw:
-            continue
-        parsed_releases.append((parsed, rel, parse_iso_utc(str(published_raw))))
-
-    if not parsed_releases:
-        return PromotionDecision(False, promotion_note="未找到可识别的 Release")
-
-    highest_base = max(item[0].base_tuple for item in parsed_releases)
-    base_items = [item for item in parsed_releases if item[0].base_tuple == highest_base]
-    base_version = f"{highest_base[0]}.{highest_base[1]}.{highest_base[2]}"
-
-    # Already released as stable for this base version
     if any(p.stage == "stable" for p, _, _ in base_items):
         return PromotionDecision(False, promotion_note=f"v{base_version} 正式版已发布")
 
@@ -122,9 +149,11 @@ def decide_promotion(
     if not devs and not betas:
         return PromotionDecision(False, promotion_note=f"v{base_version} 暂无 Dev 或 Beta 版本")
 
-    # Rule 1: Dev -> Beta after 24h when no Beta exists yet
+    # Rule 1: Dev -> Beta after beta_delay_hours when no Beta exists yet
     if not betas and devs:
-        latest_dev_tag, _, latest_dev_time = devs[-1]
+        latest_dev_tag, latest_dev_rel, latest_dev_time = devs[-1]
+        if _has_marker([str(latest_dev_rel.get("body", ""))], HOLD_MARKER):
+            return PromotionDecision(False, promotion_note=f"{latest_dev_tag.tag_name} 包含 {HOLD_MARKER} 标记，暂缓晋升")
         elapsed = now_utc - latest_dev_time
         if elapsed >= timedelta(hours=beta_delay_hours):
             return PromotionDecision(
@@ -137,40 +166,87 @@ def decide_promotion(
         remaining_h = max(1, int((timedelta(hours=beta_delay_hours) - elapsed).total_seconds() // 3600))
         return PromotionDecision(False, promotion_note=f"{latest_dev_tag.tag_name} 距晋升 Beta 仍需约 {remaining_h} 小时")
 
-    latest_beta_tag, _, latest_beta_time = betas[-1]
+    latest_beta_tag, latest_beta_rel, latest_beta_time = betas[-1]
+    beta_body = str(latest_beta_rel.get("body", ""))
+    if _has_marker([beta_body], HOLD_MARKER):
+        return PromotionDecision(False, promotion_note=f"{latest_beta_tag.tag_name} 包含 {HOLD_MARKER} 标记，暂缓晋升")
 
-    # Rule 2: Existing Beta + newer Dev published >= 24h ago
+    # Rule 2: Existing Beta + newer Dev published >= beta_delay_hours ago
     newer_devs = [d for d in devs if d[2] > latest_beta_time]
     if newer_devs:
-        candidate_dev_tag, _, candidate_dev_time = newer_devs[-1]
-        elapsed_dev = now_utc - candidate_dev_time
-        if elapsed_dev < timedelta(hours=beta_delay_hours):
-            remaining_h = max(1, int((timedelta(hours=beta_delay_hours) - elapsed_dev).total_seconds() // 3600))
-            return PromotionDecision(
-                False,
-                promotion_note=f"检测到新开发版 {candidate_dev_tag.tag_name}，距满 {beta_delay_hours} 小时仍需约 {remaining_h} 小时",
-            )
-        commits = compare_fn(latest_beta_tag.tag_name, candidate_dev_tag.tag_name)
-        if has_bugfix_commits(commits):
-            next_beta_num = latest_beta_tag.stage_num + 1
+        candidate_dev_tag, candidate_dev_rel, candidate_dev_time = newer_devs[-1]
+        candidate_body = str(candidate_dev_rel.get("body", ""))
+        cmp = _normalize_compare_result(compare_fn(latest_beta_tag.tag_name, candidate_dev_tag.tag_name))
+        messages = cmp["messages"]
+        files = cmp["files"]
+        closed_bug_issues = cmp["closed_bug_issues"]
+        marker_texts = messages + [candidate_body]
+
+        # Non-app-only changes (docs, CI, markdown) do not block Beta -> Stable promotion
+        if files and all(_is_non_app_file(f) for f in files):
+            pass
+        else:
+            if _has_marker(marker_texts, HOLD_MARKER):
+                return PromotionDecision(
+                    False,
+                    promotion_note=f"{candidate_dev_tag.tag_name} 包含 {HOLD_MARKER} 标记，暂缓晋升",
+                )
+            elapsed_dev = now_utc - candidate_dev_time
+            if elapsed_dev < timedelta(hours=beta_delay_hours):
+                remaining_h = max(1, int((timedelta(hours=beta_delay_hours) - elapsed_dev).total_seconds() // 3600))
+                return PromotionDecision(
+                    False,
+                    promotion_note=f"检测到新开发版 {candidate_dev_tag.tag_name}，距满 {beta_delay_hours} 小时仍需约 {remaining_h} 小时",
+                )
+            if _has_marker(marker_texts, READY_STABLE_MARKER):
+                if hold_stable:
+                    return PromotionDecision(False, promotion_note="存在 hold-stable 阻塞标签，暂不自动晋升正式版")
+                return PromotionDecision(
+                    should_promote=True,
+                    target_tag=f"v{base_version}",
+                    target_ref=candidate_dev_tag.tag_name,
+                    target_channel="stable",
+                    promotion_note=f"{candidate_dev_tag.tag_name} 带有 {READY_STABLE_MARKER} 标记且已满 {beta_delay_hours} 小时，自动晋升正式版",
+                )
+            if _has_marker(marker_texts, FORCE_BETA_MARKER):
+                next_beta_num = latest_beta_tag.stage_num + 1
+                return PromotionDecision(
+                    should_promote=True,
+                    target_tag=f"v{base_version}-beta.{next_beta_num}",
+                    target_ref=candidate_dev_tag.tag_name,
+                    target_channel="beta",
+                    promotion_note=f"{candidate_dev_tag.tag_name} 带有 {FORCE_BETA_MARKER} 标记，自动晋升为 Beta {next_beta_num}",
+                )
+            if has_bugfix_commits(messages) or closed_bug_issues:
+                next_beta_num = latest_beta_tag.stage_num + 1
+                reason = "关联关闭了 bug issue" if closed_bug_issues else "包含 bug 修复提交"
+                return PromotionDecision(
+                    should_promote=True,
+                    target_tag=f"v{base_version}-beta.{next_beta_num}",
+                    target_ref=candidate_dev_tag.tag_name,
+                    target_channel="beta",
+                    promotion_note=f"检测到 {latest_beta_tag.tag_name}..{candidate_dev_tag.tag_name} {reason}，自动晋升为 Beta {next_beta_num}",
+                )
+            if has_feature_commits(messages):
+                next_beta_num = latest_beta_tag.stage_num + 1
+                return PromotionDecision(
+                    should_promote=True,
+                    target_tag=f"v{base_version}-beta.{next_beta_num}",
+                    target_ref=candidate_dev_tag.tag_name,
+                    target_channel="beta",
+                    promotion_note=f"检测到 {latest_beta_tag.tag_name}..{candidate_dev_tag.tag_name} 包含新功能/重构（不跳过 Beta），自动晋升为 Beta {next_beta_num}",
+                )
+            if hold_stable:
+                return PromotionDecision(False, promotion_note="存在 hold-stable 阻塞标签，暂不自动晋升正式版")
             return PromotionDecision(
                 should_promote=True,
-                target_tag=f"v{base_version}-beta.{next_beta_num}",
+                target_tag=f"v{base_version}",
                 target_ref=candidate_dev_tag.tag_name,
-                target_channel="beta",
-                promotion_note=f"检测到 {latest_beta_tag.tag_name}..{candidate_dev_tag.tag_name} 包含 bug 修复，自动晋升为 Beta {next_beta_num}",
+                target_channel="stable",
+                promotion_note=f"{candidate_dev_tag.tag_name} 相对 {latest_beta_tag.tag_name} 未包含 bug 修复或新功能且已满 {beta_delay_hours} 小时，自动晋升正式版",
             )
-        if hold_stable:
-            return PromotionDecision(False, promotion_note="存在 hold-stable 阻塞标签，暂不自动晋升正式版")
-        return PromotionDecision(
-            should_promote=True,
-            target_tag=f"v{base_version}",
-            target_ref=candidate_dev_tag.tag_name,
-            target_channel="stable",
-            promotion_note=f"{candidate_dev_tag.tag_name} 相对 {latest_beta_tag.tag_name} 未包含 bug 修复且已满 {beta_delay_hours} 小时，自动晋升正式版",
-        )
 
-    # Rule 3: Existing Beta with no newer Dev, soaked >= 24h without newly opened bug issues
+    # Rule 3: Existing Beta with no newer app-code Dev, soaked >= stable_soak_hours without newly opened bug issues
     elapsed_beta = now_utc - latest_beta_time
     if elapsed_beta < timedelta(hours=stable_soak_hours):
         remaining_h = max(1, int((timedelta(hours=stable_soak_hours) - elapsed_beta).total_seconds() // 3600))
@@ -202,6 +278,70 @@ def decide_promotion(
         target_channel="stable",
         promotion_note=f"{latest_beta_tag.tag_name} 静默满 {int(elapsed_beta.total_seconds() // 3600)} 小时且无新增 bug 修复/未关闭 bug issue，自动晋升正式版",
     )
+
+
+def decide_promotion(
+    releases: list[dict],
+    now_utc: datetime,
+    compare_fn: Callable[[str, str], object],
+    open_bug_issues: list[dict],
+    hold_stable: bool = False,
+    beta_delay_hours: int = 24,
+    stable_soak_hours: int = 24,
+    max_bases_to_scan: int = 3,
+) -> PromotionDecision:
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=timezone.utc)
+    else:
+        now_utc = now_utc.astimezone(timezone.utc)
+
+    parsed_releases: list[tuple[ParsedTag, dict, datetime]] = []
+    for rel in releases:
+        if rel.get("draft"):
+            continue
+        parsed = parse_tag(str(rel.get("tag_name", "")))
+        if not parsed:
+            continue
+        published_raw = rel.get("published_at") or rel.get("created_at")
+        if not published_raw:
+            continue
+        parsed_releases.append((parsed, rel, parse_iso_utc(str(published_raw))))
+
+    if not parsed_releases:
+        return PromotionDecision(False, promotion_note="未找到可识别的 Release")
+
+    by_base: dict[tuple[int, int, int], list[tuple[ParsedTag, dict, datetime]]] = {}
+    for item in parsed_releases:
+        by_base.setdefault(item[0].base_tuple, []).append(item)
+
+    # Scan up to the latest N unreleased base versions (oldest first so older Betas are never forgotten)
+    unreleased_bases = [
+        b for b, items in by_base.items()
+        if not any(p.stage == "stable" for p, _, _ in items)
+    ]
+    if not unreleased_bases:
+        highest = max(by_base.keys())
+        return PromotionDecision(False, promotion_note=f"v{highest[0]}.{highest[1]}.{highest[2]} 正式版已发布")
+
+    candidates = sorted(sorted(unreleased_bases, reverse=True)[:max_bases_to_scan])
+    notes: list[str] = []
+    for base_tuple in candidates:
+        decision = _evaluate_base_version(
+            base_tuple=base_tuple,
+            base_items=by_base[base_tuple],
+            now_utc=now_utc,
+            compare_fn=compare_fn,
+            open_bug_issues=open_bug_issues,
+            hold_stable=hold_stable,
+            beta_delay_hours=beta_delay_hours,
+            stable_soak_hours=stable_soak_hours,
+        )
+        if decision.should_promote:
+            return decision
+        if decision.promotion_note:
+            notes.append(decision.promotion_note)
+
+    return PromotionDecision(False, promotion_note="；".join(notes) if notes else "暂无可晋升版本")
 
 
 def _github_get_json(url: str, token: str):
@@ -252,15 +392,35 @@ def main() -> int:
     )
     hold_stable = any(not i.get("pull_request") for i in hold_issues)
 
-    def compare_commits(base_ref: str, head_ref: str) -> list[str]:
+    def compare_commits(base_ref: str, head_ref: str) -> dict:
         b = urllib.parse.quote(base_ref, safe="")
         h = urllib.parse.quote(head_ref, safe="")
         try:
             data = _github_get_json(f"https://api.github.com/repos/{repo}/compare/{b}...{h}", token)
-            return [c.get("commit", {}).get("message", "") for c in data.get("commits", [])]
+            messages = [c.get("commit", {}).get("message", "") for c in data.get("commits", [])]
+            files = [f.get("filename", "") for f in data.get("files", []) if f.get("filename")]
+            closed_bug_issues = False
+            referenced_numbers: set[int] = set()
+            for msg in messages:
+                for match in ISSUE_REF_RE.finditer(msg or ""):
+                    referenced_numbers.add(int(match.group(1)))
+            for num in sorted(referenced_numbers)[:10]:
+                try:
+                    issue = _github_get_json(f"https://api.github.com/repos/{repo}/issues/{num}", token)
+                    labels = [str(lb.get("name", "")).lower() for lb in issue.get("labels", [])]
+                    if "bug" in labels:
+                        closed_bug_issues = True
+                        break
+                except urllib.error.HTTPError:
+                    continue
+            return {
+                "messages": messages,
+                "files": files,
+                "closed_bug_issues": closed_bug_issues,
+            }
         except urllib.error.HTTPError as exc:
             print(f"WARN: compare {base_ref}...{head_ref} failed: {exc}", file=sys.stderr)
-            return []
+            return {"messages": [], "files": [], "closed_bug_issues": False}
 
     decision = decide_promotion(
         releases=releases,

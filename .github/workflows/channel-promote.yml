@@ -1,12 +1,10 @@
-name: Channel Auto Promotion
+name: Channel Promotion (Manual Approval)
 
 on:
-  schedule:
-    - cron: '0 * * * *'
   workflow_dispatch:
     inputs:
-      dry_run:
-        description: '仅演练评估，不创建 Tag 或发布 Release'
+      confirm_promote:
+        description: '确认允许执行 Beta / 正式版晋升发布（默认仅评估演练，不主动发布）'
         type: boolean
         default: false
 
@@ -43,31 +41,12 @@ jobs:
           STABLE_SOAK_HOURS: '24'
         run: python3 .github/scripts/promote_channel.py
 
-      - name: Create and push promoted tag
-        if: steps.eval.outputs.should_promote == 'true' && inputs.dry_run != true
-        shell: bash
-        env:
-          TARGET_TAG: ${{ steps.eval.outputs.target_tag }}
-          TARGET_REF: ${{ steps.eval.outputs.target_ref }}
-          PROMOTION_NOTE: ${{ steps.eval.outputs.promotion_note }}
-        run: |
-          set -euo pipefail
-          git fetch --tags --force
-          if git rev-parse "${TARGET_TAG}" >/dev/null 2>&1; then
-            echo "Tag ${TARGET_TAG} already exists."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "${TARGET_TAG}" "${TARGET_REF}" -m "FluentLyric ${TARGET_TAG}: ${PROMOTION_NOTE}"
-          git push origin "${TARGET_TAG}"
-
   release:
     needs: evaluate
-    if: needs.evaluate.outputs.should_promote == 'true' && inputs.dry_run != true
+    if: needs.evaluate.outputs.should_promote == 'true' && inputs.confirm_promote == true
     uses: ./.github/workflows/release.yml
     with:
       tag_name: ${{ needs.evaluate.outputs.target_tag }}
-      ref: ${{ needs.evaluate.outputs.target_tag }}
+      ref: ${{ needs.evaluate.outputs.target_ref }}
       promotion_note: ${{ needs.evaluate.outputs.promotion_note }}
     secrets: inherit

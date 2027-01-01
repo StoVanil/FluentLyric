@@ -63,6 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --tags --force
+          RESOLVED_SHA=$(git rev-parse HEAD)
 
           if [[ -n "${INPUT_TAG}" ]]; then
             RELEASE_TAG="${INPUT_TAG}"
@@ -88,15 +89,6 @@ jobs:
               LAST_NUM=$(git tag -l "v${BASE}-${CHANNEL}.*" | sed -E "s/^v${BASE}-${CHANNEL}\.([0-9]+)$/\1/" | sort -n | tail -n1 || true)
               NEXT_NUM=$(( ${LAST_NUM:-0} + 1 ))
               RELEASE_TAG="v${BASE}-${CHANNEL}.${NEXT_NUM}"
-            fi
-
-            if [[ "${INPUT_CREATE_TAG}" == "true" ]]; then
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              if ! git rev-parse "${RELEASE_TAG}" >/dev/null 2>&1; then
-                git tag -a "${RELEASE_TAG}" -m "FluentLyric ${RELEASE_TAG} (${CHANNEL})"
-                git push origin "${RELEASE_TAG}"
-              fi
             fi
           fi
 
@@ -154,6 +146,7 @@ jobs:
 
           {
             echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "RESOLVED_SHA=${RESOLVED_SHA}"
             echo "APP_VERSION_NAME=${APP_VERSION_NAME}"
             echo "APP_VERSION_CODE=${APP_VERSION_CODE}"
             echo "RELEASE_CHANNEL=${RELEASE_CHANNEL}"
@@ -234,7 +227,7 @@ jobs:
             echo "## 更新渠道"
             echo "- 渠道：**${RELEASE_CHANNEL_LABEL}**（\`${RELEASE_CHANNEL}\`）"
             echo "- 版本号：\`${APP_VERSION_NAME}\` (\`versionCode=${APP_VERSION_CODE}\`)"
-            echo "- 晋升策略：默认发布 Dev → 间隔 24 小时自动晋升 Beta → 下一个 Beta 未修复前序 Beta 的 bug 或静默满 24 小时无未关闭 \`bug\` issue 时自动发布正式版。"
+            echo "- 发布策略：默认发布至 Dev 渠道；Beta 与正式版仅在维护者明确允许并手动触发后发布（可借助 Channel Promotion 工作流评估是否满足晋升条件）。"
             if [[ -n "${PROMOTION_NOTE}" ]]; then
               echo "- 晋升说明：${PROMOTION_NOTE}"
             fi
@@ -265,10 +258,11 @@ jobs:
           path: ${{ env.ASSET_NAME }}
 
       - name: Create GitHub Release
-        if: env.RELEASE_TAG != ''
+        if: env.RELEASE_TAG != '' && (startsWith(github.ref, 'refs/tags/v') || inputs.tag_name != '' || inputs.create_tag != false)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ env.RESOLVED_SHA }}
           name: FluentLyric ${{ env.RELEASE_TAG }} (${{ env.RELEASE_CHANNEL_LABEL }})
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
           make_latest: ${{ env.MAKE_LATEST }}

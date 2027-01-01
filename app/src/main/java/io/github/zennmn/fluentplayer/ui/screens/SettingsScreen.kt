@@ -112,7 +112,9 @@ import io.github.zennmn.fluentplayer.ui.components.FluentTextField
 import io.github.zennmn.fluentplayer.ui.components.FluentToggleSwitch
 import io.github.zennmn.fluentplayer.ui.components.FluentWinUiToggleSwitch
 import io.github.zennmn.fluentplayer.ui.components.HeroBannerMode
+import io.github.zennmn.fluentplayer.ui.components.LiveHeroLyric
 import io.github.zennmn.fluentplayer.ui.components.LocalMotionCurvePreset
+import io.github.zennmn.fluentplayer.ui.components.rememberPlaybackProgress
 import io.github.zennmn.fluentplayer.ui.components.MotionCurvePreset
 import io.github.zennmn.fluentplayer.ui.components.PlayerBackgroundConfig
 import io.github.zennmn.fluentplayer.ui.components.PlayerBackgroundMode
@@ -303,6 +305,27 @@ fun SettingsScreen(
             heroEnabled = showSettingsHero,
             bannerMode = state.heroBannerMode,
             bannerBitmap = heroBannerBitmap,
+            liveLyric = if (showSettingsHero) {
+                val lines = state.preparedLyric?.lyricDocument?.lines.orEmpty()
+                if (lines.isEmpty()) null
+                else {
+                    val posMs = rememberPlaybackProgress(state.positionMs, state.durationMs).positionMs + state.lyricOffsetMs
+                    val idx = lines.indexOfLast { it.begin <= posMs }.coerceAtLeast(0)
+                    val cur = lines.getOrNull(idx)
+                    if (cur == null || cur.main.text.isBlank()) null
+                    else {
+                        val span = (cur.end - cur.begin).coerceAtLeast(400L)
+                        val frac = ((posMs - cur.begin).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+                        LiveHeroLyric(
+                            prev = lines.getOrNull(idx - 1)?.main?.text.orEmpty(),
+                            current = cur.main.text,
+                            next = lines.getOrNull(idx + 1)?.main?.text.orEmpty(),
+                            progress = frac,
+                            lineIndex = idx,
+                        )
+                    }
+                }
+            } else null,
             collapseProgress = activeCollapseProgress,
             showBackButton = selectedCategory != null && onOpenDrawer == null,
             onParentBreadcrumbClick = if (selectedCategory != null) ({ onSelectCategory(null) }) else null,
@@ -1197,6 +1220,78 @@ private fun LyricsCategorySection(
                     )
                     FluentText(
                         text = state.lyricBlendMode.desc,
+                        style = FluentTheme.typography.badge,
+                        color = colors.textSecondary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    FluentText("逐字动画效果（扫光 / 浮起可同时开启）", style = FluentTheme.typography.caption, color = colors.textSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val sweepOn = state.lyricWordSweepEnabled
+                        val floatOn = state.lyricWordFloatEnabled
+                        val offOn = !sweepOn && !floatOn
+                        val chipMod = Modifier.weight(1f)
+                        if (sweepOn) {
+                            FluentAccentButton(
+                                onClick = { viewModel.toggleLyricWordSweep() },
+                                modifier = chipMod,
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) {
+                                FluentText("扫光", style = FluentTheme.typography.bodyStrong, color = colors.onAccent)
+                            }
+                        } else {
+                            FluentStandardButton(
+                                onClick = { viewModel.toggleLyricWordSweep() },
+                                modifier = chipMod,
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) {
+                                FluentText("扫光", style = FluentTheme.typography.body, color = colors.textPrimary)
+                            }
+                        }
+                        if (floatOn) {
+                            FluentAccentButton(
+                                onClick = { viewModel.toggleLyricWordFloat() },
+                                modifier = chipMod,
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) {
+                                FluentText("浮起", style = FluentTheme.typography.bodyStrong, color = colors.onAccent)
+                            }
+                        } else {
+                            FluentStandardButton(
+                                onClick = { viewModel.toggleLyricWordFloat() },
+                                modifier = chipMod,
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) {
+                                FluentText("浮起", style = FluentTheme.typography.body, color = colors.textPrimary)
+                            }
+                        }
+                        if (offOn) {
+                            FluentAccentButton(
+                                onClick = { viewModel.disableLyricWordAnimation() },
+                                modifier = chipMod,
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) {
+                                FluentText("关闭", style = FluentTheme.typography.bodyStrong, color = colors.onAccent)
+                            }
+                        } else {
+                            FluentStandardButton(
+                                onClick = { viewModel.disableLyricWordAnimation() },
+                                modifier = chipMod,
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) {
+                                FluentText("关闭", style = FluentTheme.typography.body, color = colors.textSecondary)
+                            }
+                        }
+                    }
+                    FluentText(
+                        text = when {
+                            state.lyricWordSweepEnabled && state.lyricWordFloatEnabled -> "已同时开启逐字扫光与逐字浮起"
+                            state.lyricWordSweepEnabled -> "仅开启逐字扫光"
+                            state.lyricWordFloatEnabled -> "仅开启逐字浮起"
+                            else -> "已关闭逐字扫光与浮起动画"
+                        },
                         style = FluentTheme.typography.badge,
                         color = colors.textSecondary,
                     )
@@ -2377,6 +2472,14 @@ private fun AboutSection(
                         style = FluentTheme.typography.caption,
                         color = colors.textSecondary,
                     )
+                    val installedChannel = UpdateChannel.inferFromVersionName(update.currentVersionName)
+                    if (update.updateChannel.stabilityRank > installedChannel.stabilityRank) {
+                        FluentText(
+                            text = "当前已安装 ${installedChannel.label}（v${update.currentVersionName}），切回${update.updateChannel.label}后将在下一个更高版本号的${update.updateChannel.label}发布时自动衔接更新（无需卸载）",
+                            style = FluentTheme.typography.badge,
+                            color = colors.accent,
+                        )
+                    }
                 }
                 FluentDivider()
                 Column(

@@ -56,7 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.rememberHazeState
 import io.github.zennmn.fluentplayer.ui.components.conditionalHazeSource
+import io.github.zennmn.fluentplayer.InlineArchiveUndoItem
 import io.github.zennmn.fluentplayer.core.LocalMediaScanner
+import io.github.zennmn.fluentplayer.ui.components.FluentInlineArchiveUndoCard
 import io.github.zennmn.fluentplayer.core.TrackItem
 import io.github.zennmn.fluentplayer.formatTime
 import io.github.zennmn.fluentplayer.ui.components.CardRevealOrigin
@@ -100,6 +102,10 @@ fun LibraryScreen(
     onOpenTrackTags: (String) -> Unit,
     onRemoveTrack: (String) -> Unit,
     onPlayNext: (TrackItem) -> Unit = {},
+    inlineArchiveUndos: List<InlineArchiveUndoItem> = emptyList(),
+    onUndoInlineArchive: (String) -> Unit = {},
+    onOpenArchive: (() -> Unit)? = null,
+    archivedCount: Int = 0,
     heroTitleBarEnabled: Boolean = true,
     heroBannerMode: HeroBannerMode = HeroBannerMode.DEFAULT_RIBBON,
     heroBannerBitmap: android.graphics.Bitmap? = null,
@@ -322,23 +328,51 @@ fun LibraryScreen(
                                     revealedKeys = revealedKeys,
                                     scrollSpeedDpPerSec = velocity.scrollSpeedDpPerSec,
                                 )
-                            if (useCompactGridCard) {
-                                FluentTrackGridCard(
-                                    track = track,
-                                    isCurrent = track.id == currentTrackId,
-                                    onClick = { onSelectTrack(track.id) },
-                                    onOpenTags = { onOpenTrackTags(track.id) },
-                                    onRemove = { onRemoveTrack(track.id) },
-                                    modifier = animMod,
-                                )
-                            } else {
-                                FluentTrackRow(
-                                    track = track,
-                                    isCurrent = track.id == currentTrackId,
-                                    onClick = { onSelectTrack(track.id) },
-                                    onOpenTags = { onOpenTrackTags(track.id) },
-                                    onRemove = { onRemoveTrack(track.id) },
-                                    modifier = animMod,
+                            FluentSwipeSongRow(
+                                itemKey = track.id,
+                                canSwipeRight = track.id != currentTrackId,
+                                rightLabel = "下一首",
+                                onSwipeRight = { onPlayNext(track) },
+                                canSwipeLeft = true,
+                                leftLabel = "归档",
+                                onSwipeLeft = { onRemoveTrack(track.id) },
+                                isArchiveStyle = true,
+                                cornerRadius = 10.dp,
+                                modifier = animMod,
+                            ) {
+                                if (useCompactGridCard) {
+                                    FluentTrackGridCard(
+                                        track = track,
+                                        isCurrent = track.id == currentTrackId,
+                                        onClick = { onSelectTrack(track.id) },
+                                        onOpenTags = { onOpenTrackTags(track.id) },
+                                        onRemove = { onRemoveTrack(track.id) },
+                                    )
+                                } else {
+                                    FluentTrackRow(
+                                        track = track,
+                                        isCurrent = track.id == currentTrackId,
+                                        onClick = { onSelectTrack(track.id) },
+                                        onOpenTags = { onOpenTrackTags(track.id) },
+                                        onRemove = { onRemoveTrack(track.id) },
+                                    )
+                                }
+                            }
+                        }
+                        val libUndos = inlineArchiveUndos.filter { it.scopeKey == "library" }
+                        if (libUndos.isNotEmpty()) {
+                            gridItemsIndexed(
+                                items = libUndos,
+                                key = { _, u -> "undo_${u.key}" },
+                                contentType = { _, _ -> "inline_undo" },
+                            ) { _, undo ->
+                                FluentInlineArchiveUndoCard(
+                                    title = undo.title,
+                                    subtitle = undo.subtitle,
+                                    onUndo = { onUndoInlineArchive(undo.key) },
+                                    onOpenArchive = { onOpenArchive?.invoke() },
+                                    compactSquare = useCompactGridCard,
+                                    modifier = Modifier.animateItem(),
                                 )
                             }
                         }
@@ -360,6 +394,21 @@ fun LibraryScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val libUndos = inlineArchiveUndos.filter { it.scopeKey == "library" }
+                        itemsIndexed(
+                            items = libUndos,
+                            key = { _, u -> "undo_${u.key}" },
+                            contentType = { _, _ -> "inline_undo" },
+                        ) { _, undo ->
+                            FluentInlineArchiveUndoCard(
+                                title = undo.title,
+                                subtitle = undo.subtitle,
+                                onUndo = { onUndoInlineArchive(undo.key) },
+                                onOpenArchive = { onOpenArchive?.invoke() },
+                                compactSquare = false,
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
                         itemsIndexed(
                             items = filteredItems,
                             key = { _, item -> item.id },
@@ -371,8 +420,9 @@ fun LibraryScreen(
                                 rightLabel = "下一首播放",
                                 onSwipeRight = { onPlayNext(track) },
                                 canSwipeLeft = true,
-                                leftLabel = "移除",
+                                leftLabel = "收入归档",
                                 onSwipeLeft = { onRemoveTrack(track.id) },
+                                isArchiveStyle = true,
                                 modifier = Modifier
                                     .animateItem()
                                     .fluentCardReveal(
@@ -446,6 +496,17 @@ fun LibraryScreen(
                         }
                     },
                     trailingActions = {
+                        if (onOpenArchive != null) {
+                            FluentSubtleIconButton(
+                                onClick = onOpenArchive,
+                                imageVector = FluentIcons.FolderOpen,
+                                contentDescription = "归档（$archivedCount）",
+                                tint = if (archivedCount > 0) colors.accent else colors.textSecondary,
+                                containerColor = Color.Transparent,
+                                size = 34.dp,
+                                iconSize = 17.dp,
+                            )
+                        }
                         FluentSubtleIconButton(
                             onClick = onToggleDoubleColumn,
                             imageVector = if (doubleColumn) FluentIcons.ViewGrid else FluentIcons.ViewList,
@@ -820,8 +881,8 @@ private fun FluentTrackGridCard(
                     )
                     FluentSubtleIconButton(
                         onClick = onRemove,
-                        imageVector = FluentIcons.Delete,
-                        contentDescription = "移除曲目",
+                        imageVector = FluentIcons.FolderOpen,
+                        contentDescription = "收入归档",
                         tint = Color.White,
                         containerColor = Color.Black.copy(alpha = 0.44f),
                         size = 26.dp,

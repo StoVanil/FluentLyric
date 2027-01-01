@@ -45,6 +45,7 @@ data class PlaybackQueueState(
     val repeatMode: RepeatMode = RepeatMode.LIST,
     val shuffleOrder: List<Int> = emptyList(),
     val shufflePos: Int = 0,
+    val priorityNextIds: List<String> = emptyList(),
 ) {
     val currentTrack: TrackItem?
         get() = items.getOrNull(currentIndex)
@@ -143,7 +144,8 @@ data class PlaybackQueueState(
                 ?: buildShuffleOrder(updated.size, nextIndex, kotlin.random.Random.Default).first
         } else emptyList()
         val newPos = if (newOrder.isNotEmpty()) newOrder.indexOf(nextIndex).coerceAtLeast(0) else 0
-        return copy(items = updated, currentIndex = nextIndex, shuffleOrder = newOrder, shufflePos = newPos)
+        val nextPriority = priorityNextIds.filter { id -> id != trackId && updated.any { it.id == id } }
+        return copy(items = updated, currentIndex = nextIndex, shuffleOrder = newOrder, shufflePos = newPos, priorityNextIds = nextPriority)
     }
 
     fun moveTrack(fromIndex: Int, toIndex: Int): PlaybackQueueState {
@@ -179,38 +181,43 @@ data class PlaybackQueueState(
             from < currentIndex -> currentIndex
             else -> (currentIndex + 1).coerceAtMost(items.lastIndex)
         }
-        return moveTrack(from, target)
+        val moved = moveTrack(from, target)
+        val updatedPriority = (moved.priorityNextIds.filter { it != trackId } + trackId)
+        val finalOrder = if (moved.repeatMode == RepeatMode.SHUFFLE && moved.isShuffleOrderValid()) {
+            val targetIdx = moved.items.indexOfFirst { it.id == trackId }
+            if (targetIdx >= 0) {
+                val mOrder = moved.shuffleOrder.toMutableList()
+                mOrder.remove(targetIdx)
+                val curPos = mOrder.indexOf(moved.currentIndex).coerceAtLeast(0)
+                val insertPos = (curPos + updatedPriority.size.coerceAtLeast(1)).coerceAtMost(mOrder.size)
+                mOrder.add(insertPos, targetIdx)
+                mOrder
+            } else moved.shuffleOrder
+        } else moved.shuffleOrder
+        val finalPos = if (finalOrder.isNotEmpty()) finalOrder.indexOf(moved.currentIndex).coerceAtLeast(0) else 0
+        return moved.copy(shuffleOrder = finalOrder, shufflePos = finalPos, priorityNextIds = updatedPriority)
     }
 
     fun insertNext(track: TrackItem): PlaybackQueueState {
         val existingIdx = items.indexOfFirst { it.uriString == track.uriString || it.id == track.id }
         if (existingIdx >= 0) {
-            val moved = moveTrackToNext(items[existingIdx].id)
-            return if (moved.repeatMode == RepeatMode.SHUFFLE) {
-                val targetTrackIdx = moved.items.indexOfFirst { it.id == track.id || it.uriString == track.uriString }
-                if (targetTrackIdx >= 0 && moved.isShuffleOrderValid()) {
-                    val mOrder = moved.shuffleOrder.toMutableList()
-                    mOrder.remove(targetTrackIdx)
-                    val curPos = mOrder.indexOf(moved.currentIndex).coerceAtLeast(0)
-                    mOrder.add((curPos + 1).coerceAtMost(mOrder.size), targetTrackIdx)
-                    moved.copy(shuffleOrder = mOrder, shufflePos = curPos)
-                } else moved
-            } else moved
+            return moveTrackToNext(items[existingIdx].id)
         }
         if (items.isEmpty()) {
-            return copy(items = listOf(track), currentIndex = 0, shuffleOrder = listOf(0), shufflePos = 0)
+            return copy(items = listOf(track), currentIndex = 0, shuffleOrder = listOf(0), shufflePos = 0, priorityNextIds = emptyList())
         }
         val insertPos = (currentIndex + 1).coerceIn(0, items.size)
         val updated = items.toMutableList().apply { add(insertPos, track) }
         val nextCurrent = if (currentIndex < 0) 0 else currentIndex
+        val updatedPriority = priorityNextIds.filter { it != track.id } + track.id
         val newOrder = if (repeatMode == RepeatMode.SHUFFLE && shuffleOrder.size == items.size) {
             val shifted = shuffleOrder.map { if (it >= insertPos) it + 1 else it }.toMutableList()
             val curPos = shifted.indexOf(nextCurrent).coerceAtLeast(0)
-            shifted.add((curPos + 1).coerceAtMost(shifted.size), insertPos)
+            shifted.add((curPos + updatedPriority.size.coerceAtLeast(1)).coerceAtMost(shifted.size), insertPos)
             shifted
         } else emptyList()
         val newPos = if (newOrder.isNotEmpty()) newOrder.indexOf(nextCurrent).coerceAtLeast(0) else 0
-        return copy(items = updated, currentIndex = nextCurrent, shuffleOrder = newOrder, shufflePos = newPos)
+        return copy(items = updated, currentIndex = nextCurrent, shuffleOrder = newOrder, shufflePos = newPos, priorityNextIds = updatedPriority)
     }
 
     fun shuffleUpcoming(random: kotlin.random.Random = kotlin.random.Random.Default): PlaybackQueueState {
@@ -229,8 +236,8 @@ data class PlaybackQueueState(
     }
 
     fun clearExceptCurrent(): PlaybackQueueState {
-        val current = currentTrack ?: return copy(items = emptyList(), currentIndex = -1, shuffleOrder = emptyList(), shufflePos = 0)
-        return copy(items = listOf(current), currentIndex = 0, shuffleOrder = if (repeatMode == RepeatMode.SHUFFLE) listOf(0) else emptyList(), shufflePos = 0)
+        val current = currentTrack ?: return copy(items = emptyList(), currentIndex = -1, shuffleOrder = emptyList(), shufflePos = 0, priorityNextIds = emptyList())
+        return copy(items = listOf(current), currentIndex = 0, shuffleOrder = if (repeatMode == RepeatMode.SHUFFLE) listOf(0) else emptyList(), shufflePos = 0, priorityNextIds = emptyList())
     }
 
     fun cycleRepeatMode(random: kotlin.random.Random = kotlin.random.Random.Default): PlaybackQueueState {
@@ -244,13 +251,28 @@ data class PlaybackQueueState(
         }
     }
 
+    private fun firstValidPriorityNextIndex(): Int {
+        val currentId = currentTrack?.id
+        for (id in priorityNextIds) {
+            if (id == currentId) continue
+            val idx = items.indexOfFirst { it.id == id }
+            if (idx >= 0) return idx
+        }
+        return -1
+    }
+
     /**
      * Deterministic next index matching [advanceToNext] so CoverSwipeCarousel preload,
      * prefetch, and actual skip ALWAYS agree in SHUFFLE mode.
+     * Priority "play next" items always take precedence over SHUFFLE.
      */
     fun peekNextIndex(autoAdvance: Boolean = false): Int {
         if (items.isEmpty()) return -1
         if (items.size == 1) return 0
+        if (!(autoAdvance && repeatMode == RepeatMode.ONE)) {
+            val priorityIdx = firstValidPriorityNextIndex()
+            if (priorityIdx >= 0) return priorityIdx
+        }
         return when (repeatMode) {
             RepeatMode.ONE -> if (autoAdvance && currentIndex in items.indices) currentIndex else (currentIndex + 1) % items.size
             RepeatMode.LIST -> (currentIndex + 1).mod(items.size)
@@ -280,7 +302,24 @@ data class PlaybackQueueState(
     fun advanceToNext(autoAdvance: Boolean): PlaybackQueueState {
         if (items.isEmpty()) return this
         val prepared = ensureShuffleOrder()
-        if (prepared.items.size == 1) return prepared.copy(currentIndex = 0, shufflePos = 0)
+        if (prepared.items.size == 1) return prepared.copy(currentIndex = 0, shufflePos = 0, priorityNextIds = emptyList())
+        if (!(autoAdvance && prepared.repeatMode == RepeatMode.ONE)) {
+            val priorityIdx = prepared.firstValidPriorityNextIndex()
+            if (priorityIdx >= 0) {
+                val targetId = prepared.items[priorityIdx].id
+                val remainingPriority = prepared.priorityNextIds.filter { id ->
+                    id != targetId && id != prepared.currentTrack?.id && prepared.items.any { it.id == id }
+                }
+                val newShufflePos = if (prepared.repeatMode == RepeatMode.SHUFFLE && prepared.isShuffleOrderValid()) {
+                    prepared.shuffleOrder.indexOf(priorityIdx).coerceAtLeast(0)
+                } else prepared.shufflePos
+                return prepared.copy(
+                    currentIndex = priorityIdx,
+                    shufflePos = newShufflePos,
+                    priorityNextIds = remainingPriority,
+                )
+            }
+        }
         return when (prepared.repeatMode) {
             RepeatMode.ONE -> {
                 val idx = if (autoAdvance && prepared.currentIndex in prepared.items.indices) prepared.currentIndex else (prepared.currentIndex + 1).mod(prepared.items.size)
@@ -310,6 +349,10 @@ data class PlaybackQueueState(
     fun nextIndex(autoAdvance: Boolean, randomInt: (Int) -> Int = { (Math.random() * it).toInt() }): Int {
         if (items.isEmpty()) return -1
         if (items.size == 1) return 0
+        if (!(autoAdvance && repeatMode == RepeatMode.ONE)) {
+            val priorityIdx = firstValidPriorityNextIndex()
+            if (priorityIdx >= 0) return priorityIdx
+        }
         return when (repeatMode) {
             RepeatMode.ONE -> if (autoAdvance && currentIndex in items.indices) currentIndex else (currentIndex + 1) % items.size
             RepeatMode.LIST -> (currentIndex + 1).mod(items.size)

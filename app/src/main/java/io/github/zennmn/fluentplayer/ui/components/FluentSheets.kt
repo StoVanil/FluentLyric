@@ -78,6 +78,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.launch
 import io.github.zennmn.fluentplayer.BuildConfig
+import io.github.zennmn.fluentplayer.core.ArchivedPlaylistRecord
+import io.github.zennmn.fluentplayer.core.ArchivedTrackRecord
 import io.github.zennmn.fluentplayer.core.AudioMetadata
 import io.github.zennmn.fluentplayer.core.OnlineLyricCandidate
 import io.github.zennmn.fluentplayer.core.OnlineLyricSource
@@ -310,8 +312,9 @@ fun FluentQueueSheet(
                         rightLabel = "下一首播放",
                         onSwipeRight = { onMoveToNext(track.id) },
                         canSwipeLeft = true,
-                        leftLabel = "移出队列",
+                        leftLabel = "收入归档",
                         onSwipeLeft = { onRemoveTrack(track.id) },
+                        isArchiveStyle = true,
                         enabled = draggingIndex == null,
                         modifier = Modifier
                             .zIndex(if (isDragging) 10f else 0f)
@@ -1926,6 +1929,167 @@ fun FluentNcmWebViewLoginDialog(
                         }
                     },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun FluentArchiveSheet(
+    visible: Boolean,
+    archivedTracks: List<ArchivedTrackRecord>,
+    archivedPlaylists: List<ArchivedPlaylistRecord>,
+    onDismiss: () -> Unit,
+    onRestoreTrack: (ArchivedTrackRecord) -> Unit,
+    onRestorePlaylist: (ArchivedPlaylistRecord) -> Unit,
+    onRestoreAllTracks: () -> Unit,
+    onRestoreAllPlaylists: () -> Unit,
+    onClearTracks: () -> Unit,
+    onClearPlaylists: () -> Unit,
+) {
+    val colors = FluentTheme.colors
+    var selectedTab by remember(visible) { mutableIntStateOf(0) }
+    var confirmClear by remember(visible, selectedTab) { mutableStateOf(false) }
+
+    FluentBottomSheet(
+        visible = visible,
+        onDismiss = onDismiss,
+        title = "归档",
+        icon = FluentIcons.FolderOpen,
+        tabs = listOf("播放列表 (${archivedTracks.size})", "歌单 (${archivedPlaylists.size})"),
+        selectedTabIndex = selectedTab,
+        onSelectTab = { selectedTab = it },
+        headerAction = {
+            val hasItems = if (selectedTab == 0) archivedTracks.isNotEmpty() else archivedPlaylists.isNotEmpty()
+            if (hasItems) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FluentStandardButton(
+                        onClick = { if (selectedTab == 0) onRestoreAllTracks() else onRestoreAllPlaylists() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        FluentText("全部恢复", style = FluentTheme.typography.caption, color = colors.accent)
+                    }
+                    FluentStandardButton(
+                        onClick = {
+                            if (confirmClear) {
+                                confirmClear = false
+                                if (selectedTab == 0) onClearTracks() else onClearPlaylists()
+                            } else {
+                                confirmClear = true
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        FluentText(
+                            if (confirmClear) "确认清空" else "清空",
+                            style = FluentTheme.typography.caption,
+                            color = colors.danger,
+                        )
+                    }
+                }
+            }
+        },
+    ) {
+        if (selectedTab == 0) {
+            if (archivedTracks.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                    FluentText("暂无已归档歌曲（左滑播放列表或曲库卡片可收入归档）", style = FluentTheme.typography.caption, color = colors.textSecondary)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 18.dp),
+                ) {
+                    items(archivedTracks, key = { "${it.id}_${it.archivedAtMs}" }) { rec ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.controlFill)
+                                .border(1.dp, colors.controlStroke, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.accentContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                FluentIcon(FluentIcons.MusicNote, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                FluentText(rec.title, style = FluentTheme.typography.bodyStrong, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                FluentText(
+                                    "${rec.artist} · ${rec.sourceLabel}",
+                                    style = FluentTheme.typography.badge,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            FluentAccentButton(
+                                onClick = { onRestoreTrack(rec) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                FluentText("恢复", style = FluentTheme.typography.caption, color = colors.onAccent)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (archivedPlaylists.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                    FluentText("暂无已归档歌单（左滑「我的歌单」卡片可收入归档）", style = FluentTheme.typography.caption, color = colors.textSecondary)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 18.dp),
+                ) {
+                    items(archivedPlaylists, key = { "${it.playlistId}_${it.archivedAtMs}" }) { rec ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.controlFill)
+                                .border(1.dp, colors.controlStroke, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.accentContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                FluentIcon(FluentIcons.Album, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                FluentText(rec.name, style = FluentTheme.typography.bodyStrong, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                FluentText(
+                                    "${rec.trackCount} 首 · ${if (rec.isLocal) "本地歌单" else "网易云歌单"}",
+                                    style = FluentTheme.typography.badge,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                            FluentAccentButton(
+                                onClick = { onRestorePlaylist(rec) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                FluentText("恢复", style = FluentTheme.typography.caption, color = colors.onAccent)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

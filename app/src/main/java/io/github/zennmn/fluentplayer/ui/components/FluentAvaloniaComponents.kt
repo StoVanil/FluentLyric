@@ -155,6 +155,7 @@ data class LiveHeroLyric(
     val current: String = "",
     val next: String = "",
     val progress: Float = 0f,
+    val lineIndex: Int = -1,
 )
 
 /**
@@ -434,118 +435,144 @@ fun FluentRibbonHeroArtwork(
             }
         }
 
-        // Three frosted lyric / quote capsules aligned along the tilted ribbon track
-        // When a track is actively playing, the center capsule displays the live lyric with
-        // AnimatedContent slide/fade transition + per-word/char float-up (逐字浮起)!
-        Row(
+        // Three-slot frosted lyric / quote capsules aligned along the tilted ribbon track:
+        // Slot 1 (left): previous lyric | Slot 2 (center): current lyric + per-word float | Slot 3 (right): next lyric
+        // Changing lineIndex scrolls the entire 3-slot strip smoothly along the track direction.
+        val stripKey = remember(prevPill, centerText, nextPill, hasLiveLyric, liveLyric?.lineIndex) {
+            HeroLyricStripState(
+                lineIndex = liveLyric?.lineIndex ?: -1,
+                prev = prevPill,
+                current = centerText,
+                next = nextPill,
+                isLive = hasLiveLyric,
+            )
+        }
+        Box(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(top = 18.dp, start = 12.dp, end = 12.dp)
+                .fillMaxWidth()
+                .padding(top = 18.dp, start = 8.dp, end = 8.dp)
                 .graphicsLayer { rotationZ = -11f },
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            contentAlignment = Alignment.Center,
         ) {
-            if (prevPill.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(accentColor.copy(alpha = if (hasLiveLyric) 0.34f else 0.54f), CircleShape)
-                        .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+            AnimatedContent(
+                targetState = stripKey,
+                transitionSpec = {
+                    val forward = targetState.lineIndex >= initialState.lineIndex
+                    val enterShift = { full: Int -> if (forward) full / 3 else -full / 3 }
+                    val exitShift = { full: Int -> if (forward) -full / 3 else full / 3 }
+                    (fadeIn(tween(260)) + slideInHorizontally(tween(300), enterShift)) togetherWith
+                        (fadeOut(tween(180)) + slideOutHorizontally(tween(240), exitShift))
+                },
+                label = "heroThreeSlotLyricScroll",
+            ) { strip ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FluentText(
-                        text = prevPill,
-                        style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
-                        color = Color.White.copy(alpha = if (hasLiveLyric) 0.62f else 0.94f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(
-                        if (hasLiveLyric) {
-                            Brush.horizontalGradient(
-                                listOf(
-                                    accentColor.copy(alpha = 0.60f),
-                                    Color.White.copy(alpha = 0.24f),
-                                    accentLight.copy(alpha = 0.48f),
-                                ),
-                            )
-                        } else {
-                            Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.14f)))
-                        },
-                        CircleShape,
-                    )
-                    .border(0.9.dp, Color.White.copy(alpha = if (hasLiveLyric) 0.42f else 0.26f), CircleShape)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                AnimatedContent(
-                    targetState = centerText,
-                    transitionSpec = {
-                        (fadeIn(tween(280)) + slideInVertically(tween(280)) { it / 2 }) togetherWith
-                            (fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 })
-                    },
-                    label = "heroLiveLyricSwap",
-                ) { lineText ->
-                    if (hasLiveLyric) {
-                        val tokens = remember(lineText) { splitLyricRibbonTokens(lineText) }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val total = tokens.size.coerceAtLeast(1)
-                            tokens.forEachIndexed { idx, token ->
-                                val startF = idx.toFloat() / total.toFloat()
-                                val endF = (idx + 1).toFloat() / total.toFloat()
-                                val local = ((wordProgress - startF) / (endF - startF).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
-                                val liftPx = -3.4f * local * (1f - 0.15f * local)
-                                val alpha = 0.58f + 0.42f * local
-                                FluentText(
-                                    text = token,
-                                    style = FluentTheme.typography.badge.copy(
-                                        fontSize = 11.sp,
-                                        fontWeight = if (local > 0.2f) FontWeight.SemiBold else FontWeight.Medium,
-                                    ),
-                                    color = Color.White.copy(alpha = alpha),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.graphicsLayer {
-                                        translationY = liftPx.dp.toPx()
-                                    },
-                                )
-                            }
-                        }
-                    } else {
+                    // Slot 1: Previous lyric
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(accentColor.copy(alpha = if (strip.isLive) 0.30f else 0.50f), CircleShape)
+                            .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
                         FluentText(
-                            text = lineText,
+                            text = strip.prev.ifBlank { if (strip.isLive) "···" else fallbackQuotes[0] },
                             style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
-                            color = Color.White.copy(alpha = 0.94f),
+                            color = Color.White.copy(alpha = if (strip.isLive) 0.60f else 0.90f),
                             maxLines = 1,
-                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                }
-            }
-            if (nextPill.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(accentLight.copy(alpha = if (hasLiveLyric) 0.26f else 0.42f), CircleShape)
-                        .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    FluentText(
-                        text = nextPill,
-                        style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
-                        color = Color.White.copy(alpha = if (hasLiveLyric) 0.58f else 0.94f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+
+                    // Slot 2: Current lyric (center highlighted with per-word float-up)
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (strip.isLive) {
+                                    Brush.horizontalGradient(
+                                        listOf(
+                                            accentColor.copy(alpha = 0.62f),
+                                            Color.White.copy(alpha = 0.24f),
+                                            accentLight.copy(alpha = 0.50f),
+                                        ),
+                                    )
+                                } else {
+                                    Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.16f)))
+                                },
+                                CircleShape,
+                            )
+                            .border(0.9.dp, Color.White.copy(alpha = if (strip.isLive) 0.44f else 0.26f), CircleShape)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        if (strip.isLive) {
+                            val tokens = remember(strip.current) { splitLyricRibbonTokens(strip.current) }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val total = tokens.size.coerceAtLeast(1)
+                                tokens.forEachIndexed { idx, token ->
+                                    val startF = idx.toFloat() / total.toFloat()
+                                    val endF = (idx + 1).toFloat() / total.toFloat()
+                                    val local = ((wordProgress - startF) / (endF - startF).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+                                    val liftPx = -3.0f * local * (1f - 0.15f * local)
+                                    val alpha = 0.60f + 0.40f * local
+                                    FluentText(
+                                        text = token,
+                                        style = FluentTheme.typography.badge.copy(
+                                            fontSize = 11.sp,
+                                            fontWeight = if (local > 0.2f) FontWeight.SemiBold else FontWeight.Medium,
+                                        ),
+                                        color = Color.White.copy(alpha = alpha),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.graphicsLayer {
+                                            translationY = liftPx.dp.toPx()
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            FluentText(
+                                text = strip.current,
+                                style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                                color = Color.White.copy(alpha = 0.94f),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+
+                    // Slot 3: Next lyric
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(accentLight.copy(alpha = if (strip.isLive) 0.24f else 0.42f), CircleShape)
+                            .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        FluentText(
+                            text = strip.next.ifBlank { if (strip.isLive) "···" else fallbackQuotes[2] },
+                            style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                            color = Color.White.copy(alpha = if (strip.isLive) 0.56f else 0.90f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+private data class HeroLyricStripState(
+    val lineIndex: Int,
+    val prev: String,
+    val current: String,
+    val next: String,
+    val isLive: Boolean,
+)
 
 private fun splitLyricRibbonTokens(line: String): List<String> {
     val trimmed = line.trim().take(24)
@@ -2034,6 +2061,7 @@ fun FluentPadFloatingDrawerPanel(
     headerTrailing: @Composable RowScope.() -> Unit = {},
     showScrollbarThumb: Boolean = true,
     showTopDragHandle: Boolean = true,
+    applyNavigationBarPaddingInside: Boolean = true,
     dragHeaderModifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -2176,12 +2204,23 @@ fun FluentPadFloatingDrawerPanel(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(28.dp)
+                    .height(36.dp)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, colors.flyoutSurface),
+                            0.0f to Color.Transparent,
+                            0.45f to colors.flyoutSurface.copy(alpha = 0.55f),
+                            0.82f to colors.flyoutSurface.copy(alpha = 0.92f),
+                            1.0f to colors.flyoutSurface,
                         ),
                     ),
+            )
+        }
+        if (applyNavigationBarPaddingInside) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.flyoutSurface)
+                    .navigationBarsPadding(),
             )
         }
     }

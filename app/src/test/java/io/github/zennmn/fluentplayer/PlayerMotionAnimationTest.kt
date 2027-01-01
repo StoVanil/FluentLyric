@@ -288,10 +288,13 @@ class PlayerMotionAnimationTest {
         assertEquals(1f, drag.backgroundAlpha, 1e-4f)
 
         // Dual-channel release preserves independent topY while morph shrinks container
+        // Corner uses quadratic convergence (clamped * clamped) to settle cleanly onto MiniPlayer corner.
         val release = meiloXReleaseFrame(mini, host, morph = 0.5f, topY = 420f, startCornerDp = 24f)
         assertEquals(420f, release.container.top, 1e-4f)
         assertEquals(976f, release.container.width, 1e-4f)
-        assertEquals(16f, release.container.cornerDp, 1e-4f)
+        assertEquals(12f, release.container.cornerDp, 1e-4f)
+        val settled = meiloXReleaseFrame(mini, host, morph = 0f, topY = mini.top, startCornerDp = 24f)
+        assertEquals(8f, settled.container.cornerDp, 1e-4f)
     }
 
     @Test

@@ -300,6 +300,8 @@ fun IntegratedPortraitPlayerBody(
             acrylicEnabled = state.acrylicEnabled,
             acrylicEdgeColor = darkBase,
             lyricBlendMode = state.lyricBlendMode,
+            wordSweepEnabled = state.lyricWordSweepEnabled,
+            wordFloatEnabled = state.lyricWordFloatEnabled,
             blendSeedColor = seedColor,
             backdropLuminance = effectiveBackdropLuminance,
             hazeState = hazeState,
