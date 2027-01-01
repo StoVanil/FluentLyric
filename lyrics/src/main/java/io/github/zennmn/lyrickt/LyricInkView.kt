@@ -2334,26 +2334,36 @@ internal class LyricInkView(
         }
         val brightArgb = argbWithAlpha(brightRgb, brightAlpha)
         val darkArgb = argbWithAlpha(darkRgb, darkAlpha)
-        val reuseShader = band.cachedShader != null &&
-            band.cachedBrightArgb == brightArgb &&
-            band.cachedDarkArgb == darkArgb &&
-            abs(band.cachedFadeLeft - fadeLeft) < 0.35f &&
-            abs(band.cachedFadeRight - fadeRight) < 0.35f
-        val shader = if (reuseShader) {
-            band.cachedShader!!
+        val isBodyPaint = paint === texturePaint
+        val shader = if (isBodyPaint) {
+            val reuseShader = band.cachedShader != null &&
+                band.cachedBrightArgb == brightArgb &&
+                band.cachedDarkArgb == darkArgb &&
+                abs(band.cachedFadeLeft - fadeLeft) < 0.15f &&
+                abs(band.cachedFadeRight - fadeRight) < 0.15f
+            if (reuseShader) {
+                band.cachedShader!!
+            } else {
+                LinearGradient(
+                    fadeLeft, 0f, fadeRight, 0f,
+                    brightArgb,
+                    darkArgb,
+                    Shader.TileMode.CLAMP,
+                ).also {
+                    band.cachedFadeLeft = fadeLeft
+                    band.cachedFadeRight = fadeRight
+                    band.cachedBrightArgb = brightArgb
+                    band.cachedDarkArgb = darkArgb
+                    band.cachedShader = it
+                }
+            }
         } else {
             LinearGradient(
                 fadeLeft, 0f, fadeRight, 0f,
                 brightArgb,
                 darkArgb,
                 Shader.TileMode.CLAMP,
-            ).also {
-                band.cachedFadeLeft = fadeLeft
-                band.cachedFadeRight = fadeRight
-                band.cachedBrightArgb = brightArgb
-                band.cachedDarkArgb = darkArgb
-                band.cachedShader = it
-            }
+            )
         }
         paint.color = Color.WHITE
         paint.shader = shader

@@ -46,6 +46,7 @@ object MeiloXMotionConstants {
 
     const val PlayerBackgroundHandoffEnd = 0.99f
     const val PlayerMiniContentFadeEnd = 0.80f
+    const val PlayerMiniTextFadeEnd = 0.25f
     const val PlayerContentAppearStart = 0.30f
     const val PlayerContentAppearEnd = 0.90f
 
@@ -101,6 +102,26 @@ fun meiloXBackgroundAlpha(progress: Float): Float {
 fun meiloXMiniContentAlpha(progress: Float): Float {
     val norm = (progress / MeiloXMotionConstants.PlayerMiniContentFadeEnd).coerceIn(0f, 1f)
     return 1f - meiloXEaseOutCubic(norm)
+}
+
+/**
+ * Rapid fade-out for the mini player title/subtitle inside Shell Layer 1 during drag/expand.
+ * Completes at `p = 0.25f`, strictly before full-screen content starts fading in (`0.30f`),
+ * preventing text overlap or double-vision ghosting.
+ */
+fun meiloXMiniTextAlpha(progress: Float): Float {
+    val norm = (progress / MeiloXMotionConstants.PlayerMiniTextFadeEnd).coerceIn(0f, 1f)
+    return 1f - meiloXEaseOutCubic(norm)
+}
+
+/**
+ * Smooth S-curve fade for the moving lyrics header card backdrop during Album <-> Lyrics morph.
+ * Stays transparent at rest on Album view (`<= 0.06f`) and reaches `1f` by `0.92f` so the handoff
+ * to settled `FullCardTrackSwipeCarousel` has zero brightness pop.
+ */
+fun meiloXLyricsCardBackdropAlpha(tabMorph: Float): Float {
+    val t = ((tabMorph - 0.06f) / 0.86f).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
 }
 
 /**

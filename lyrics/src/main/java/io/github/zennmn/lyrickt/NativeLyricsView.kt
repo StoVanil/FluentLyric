@@ -1682,6 +1682,10 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var wordSweepEnabled: Boolean = true
     private var wordFloatEnabled: Boolean = true
 
+    fun setPlaybackSpeed(speed: Float) {
+        clock.setPlaybackSpeed(speed, SystemClock.uptimeMillis())
+    }
+
     fun setWordAnimationOptions(sweepEnabled: Boolean, floatEnabled: Boolean) {
         if (wordSweepEnabled == sweepEnabled && wordFloatEnabled == floatEnabled) return
         wordSweepEnabled = sweepEnabled

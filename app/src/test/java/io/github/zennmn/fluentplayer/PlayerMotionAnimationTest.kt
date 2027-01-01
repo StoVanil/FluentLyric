@@ -24,8 +24,10 @@ import io.github.zennmn.fluentplayer.ui.components.meiloXCoverPlaybackSpec
 import io.github.zennmn.fluentplayer.ui.components.meiloXFullContentAlpha
 import io.github.zennmn.fluentplayer.ui.components.meiloXLyricMorphSpring
 import io.github.zennmn.fluentplayer.ui.components.meiloXLyricsAlpha
+import io.github.zennmn.fluentplayer.ui.components.meiloXLyricsCardBackdropAlpha
 import io.github.zennmn.fluentplayer.ui.components.meiloXLyricsTranslationY
 import io.github.zennmn.fluentplayer.ui.components.meiloXMiniContentAlpha
+import io.github.zennmn.fluentplayer.ui.components.meiloXMiniTextAlpha
 import io.github.zennmn.fluentplayer.ui.components.meiloXReleaseFrame
 import io.github.zennmn.fluentplayer.ui.components.meiloXSharedInfoOffset
 import io.github.zennmn.fluentplayer.ui.components.meiloXSheetFrame
@@ -391,5 +393,28 @@ class PlayerMotionAnimationTest {
         val disabled = computeHeroHeaderCollapseMetrics(0f, heroEnabled = false)
         assertEquals(0f, disabled.extraHeightDp, 1e-4f)
         assertEquals(1f, disabled.bodyTitleAlpha, 1e-4f)
+    }
+
+    @Test
+    fun meiloXMiniTextAlphaAndLyricsCardBackdropAlphaAreAccurate() {
+        assertEquals(1f, meiloXMiniTextAlpha(0f), 1e-4f)
+        val t05 = meiloXMiniTextAlpha(0.05f)
+        val t12 = meiloXMiniTextAlpha(0.12f)
+        val t20 = meiloXMiniTextAlpha(0.20f)
+        assertTrue(t05 < 1f && t05 > t12 && t12 > t20 && t20 > 0f)
+        assertEquals(0f, meiloXMiniTextAlpha(0.25f), 1e-4f)
+        assertEquals(0f, meiloXMiniTextAlpha(0.50f), 1e-4f)
+        // Strictly disjoint from full-screen content fade-in (starts at 0.30f)
+        assertEquals(0f, meiloXFullContentAlpha(0.25f), 1e-4f)
+        assertEquals(0f, meiloXFullContentAlpha(0.30f), 1e-4f)
+        assertEquals(1f, meiloXFullContentAlpha(0.90f), 1e-4f)
+
+        assertEquals(0f, meiloXLyricsCardBackdropAlpha(0f), 1e-4f)
+        assertEquals(0f, meiloXLyricsCardBackdropAlpha(0.06f), 1e-4f)
+        val b30 = meiloXLyricsCardBackdropAlpha(0.30f)
+        val b60 = meiloXLyricsCardBackdropAlpha(0.60f)
+        assertTrue(b30 > 0f && b60 > b30 && b60 < 1f)
+        assertEquals(1f, meiloXLyricsCardBackdropAlpha(0.92f), 1e-4f)
+        assertEquals(1f, meiloXLyricsCardBackdropAlpha(1f), 1e-4f)
     }
 }

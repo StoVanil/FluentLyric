@@ -1050,9 +1050,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun bindLyricsView(view: NativeLyricsView) {
         if (lyricsView === view) return
         lyricsView = view
-        view.playbackPositionReader = {
-            if (player.isPlaying) player.currentPosition else null
-        }
+        // Use LyricPlaybackClock for silky 60-120fps VSync interpolation instead of raw stepped player.currentPosition.
+        view.playbackPositionReader = null
         view.onSeek = { targetMs -> seekTo(targetMs) }
         view.onLyricLongPress = { targetMs ->
             showToast("当前句起点：${formatTime(targetMs)}")
@@ -1066,6 +1065,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         view.lyricOffsetMs = st.lyricOffsetMs
         view.setLightweightMode(st.lightweightMode)
         view.setProtectedPhrases(st.protectedPhrases)
+        view.setPlaybackSpeed(st.playbackSpeed)
+        view.syncPlayback(player.currentPosition.coerceAtLeast(0L), player.isPlaying, discontinuity = true)
         if (st.preparedLyric != null) {
             view.setPreparedSong(st.preparedLyric, player.currentPosition.coerceAtLeast(0L), player.isPlaying)
         }
@@ -1664,6 +1665,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setPlaybackSpeed(speed: Float) {
         player.setPlaybackSpeed(speed)
+        lyricsView?.setPlaybackSpeed(speed)
         _uiState.update { it.copy(playbackSpeed = speed) }
         syncHostSnapshot()
     }
@@ -5139,6 +5141,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _playbackProgress.value.durationMs
                     emitProgress(pos, dur)
+                    lyricsView?.syncPlayback(pos, player.isPlaying, discontinuity = false)
                     if (player.isPlaying && dur > 0L && (dur - pos) in 1L..35_000L) {
                         prefetchNextTrackIfNeeded()
                     }

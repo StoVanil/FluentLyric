@@ -21,6 +21,7 @@ internal class LyricPlaybackClock {
     private var timeAtMs = 0L
     private var timeValueMs = 0.0
     private var rate = 1.0
+    private var playbackSpeed = 1.0
     private var lastOutputMs = Long.MIN_VALUE
     private var lastSampleMs = Long.MIN_VALUE
     private var backwardCandidateAtMs = Long.MIN_VALUE
@@ -33,6 +34,7 @@ internal class LyricPlaybackClock {
         timeAtMs = 0L
         timeValueMs = 0.0
         rate = 1.0
+        playbackSpeed = 1.0
         lastOutputMs = Long.MIN_VALUE
         lastSampleMs = Long.MIN_VALUE
         backwardCandidateAtMs = Long.MIN_VALUE
@@ -142,9 +144,19 @@ internal class LyricPlaybackClock {
         return output
     }
 
+    fun setPlaybackSpeed(speed: Float, nowMs: Long) {
+        val next = speed.toDouble().coerceIn(0.25, 4.0)
+        if (abs(playbackSpeed - next) < 1e-4) return
+        if (hasAnchor && playing) {
+            timeValueMs = projectedMs(nowMs).coerceAtLeast(0.0)
+            timeAtMs = nowMs
+        }
+        playbackSpeed = next
+    }
+
     private fun projectedMs(nowMs: Long): Double {
         if (!hasAnchor) return 0.0
-        return if (playing) timeValueMs + (nowMs - timeAtMs) * rate else timeValueMs
+        return if (playing) timeValueMs + (nowMs - timeAtMs) * (rate * playbackSpeed) else timeValueMs
     }
 
     private fun project(nowMs: Long): Long = projectedMs(nowMs).roundToLong().coerceAtLeast(0L)
