@@ -5,6 +5,38 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      channel:
+        description: '发布渠道（默认 dev）'
+        type: choice
+        default: dev
+        options:
+          - dev
+          - beta
+          - stable
+      base_version:
+        description: '基版本号（如 2.0.7；留空则自动读取 app/build.gradle.kts）'
+        type: string
+        default: ''
+      create_tag:
+        description: '是否创建并推送对应 Git Tag'
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      tag_name:
+        description: '要构建并发布的 Tag 名称'
+        required: true
+        type: string
+      ref:
+        description: '检出的 Git 引用（Tag 或 Commit SHA）'
+        required: true
+        type: string
+      promotion_note:
+        description: '自动晋升说明（写入 Release 正文）'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -15,6 +47,123 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve release metadata
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+          INPUT_CHANNEL: ${{ inputs.channel || 'dev' }}
+          INPUT_BASE_VERSION: ${{ inputs.base_version || '' }}
+          INPUT_CREATE_TAG: ${{ inputs.create_tag }}
+          PROMOTION_NOTE: ${{ inputs.promotion_note || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+
+          if [[ -n "${INPUT_TAG}" ]]; then
+            RELEASE_TAG="${INPUT_TAG}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            # workflow_dispatch: resolve base version X.Y.Z
+            BASE="${INPUT_BASE_VERSION#v}"
+            BASE="${BASE#V}"
+            if [[ -z "${BASE}" ]]; then
+              RAW_VER=$(grep -Eo 'versionName[[:space:]]*=[[:space:]]*[^"]*"[0-9]+\.[0-9]+\.[0-9]+[^"]*"' app/build.gradle.kts | head -n1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' || true)
+              if [[ -z "${RAW_VER}" ]]; then
+                echo "ERROR: Cannot determine base version from app/build.gradle.kts"
+                exit 1
+              fi
+              BASE="${RAW_VER}"
+            fi
+
+            CHANNEL="${INPUT_CHANNEL}"
+            if [[ "${CHANNEL}" == "stable" ]]; then
+              RELEASE_TAG="v${BASE}"
+            else
+              LAST_NUM=$(git tag -l "v${BASE}-${CHANNEL}.*" | sed -E "s/^v${BASE}-${CHANNEL}\.([0-9]+)$/\1/" | sort -n | tail -n1 || true)
+              NEXT_NUM=$(( ${LAST_NUM:-0} + 1 ))
+              RELEASE_TAG="v${BASE}-${CHANNEL}.${NEXT_NUM}"
+            fi
+
+            if [[ "${INPUT_CREATE_TAG}" == "true" ]]; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              if ! git rev-parse "${RELEASE_TAG}" >/dev/null 2>&1; then
+                git tag -a "${RELEASE_TAG}" -m "FluentLyric ${RELEASE_TAG} (${CHANNEL})"
+                git push origin "${RELEASE_TAG}"
+              fi
+            fi
+          fi
+
+          APP_VERSION_NAME="${RELEASE_TAG#v}"
+          APP_VERSION_NAME="${APP_VERSION_NAME#V}"
+
+          if [[ "${APP_VERSION_NAME}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(-([a-zA-Z]+)\.?([0-9]+))?$ ]]; then
+            MAJOR="${BASH_REMATCH[1]}"
+            MINOR="${BASH_REMATCH[2]}"
+            PATCH="${BASH_REMATCH[3]}"
+            STAGE="${BASH_REMATCH[5]:-}"
+            STAGE_NUM="${BASH_REMATCH[6]:-0}"
+          else
+            echo "ERROR: Unsupported version format: ${APP_VERSION_NAME}"
+            exit 1
+          fi
+
+          STAGE_LOWER=$(echo "${STAGE}" | tr '[:upper:]' '[:lower:]')
+          if [[ "${STAGE_LOWER}" == "dev" ]]; then
+            RELEASE_CHANNEL="dev"
+            RELEASE_CHANNEL_LABEL="Dev"
+            IS_PRERELEASE="true"
+            MAKE_LATEST="false"
+            ASSET_SUFFIX="dev"
+            OFFSET=$(( STAGE_NUM < 49 ? STAGE_NUM : 49 ))
+          elif [[ "${STAGE_LOWER}" == "beta" || "${STAGE_LOWER}" == "rc" ]]; then
+            RELEASE_CHANNEL="beta"
+            RELEASE_CHANNEL_LABEL="Beta"
+            IS_PRERELEASE="true"
+            MAKE_LATEST="false"
+            ASSET_SUFFIX="beta"
+            if [[ "${STAGE_LOWER}" == "rc" ]]; then
+              OFFSET=$(( 80 + (STAGE_NUM < 18 ? STAGE_NUM : 18) ))
+            else
+              OFFSET=$(( 50 + (STAGE_NUM < 29 ? STAGE_NUM : 29) ))
+            fi
+          elif [[ -z "${STAGE_LOWER}" ]]; then
+            RELEASE_CHANNEL="stable"
+            RELEASE_CHANNEL_LABEL="正式版"
+            IS_PRERELEASE="false"
+            MAKE_LATEST="true"
+            ASSET_SUFFIX="release"
+            OFFSET=99
+          else
+            RELEASE_CHANNEL="beta"
+            RELEASE_CHANNEL_LABEL="Beta"
+            IS_PRERELEASE="true"
+            MAKE_LATEST="false"
+            ASSET_SUFFIX="beta"
+            OFFSET=50
+          fi
+
+          APP_VERSION_CODE=$(( MAJOR * 1000000 + MINOR * 10000 + PATCH * 100 + OFFSET ))
+          ASSET_NAME="FluentLyric-${RELEASE_TAG}-${ASSET_SUFFIX}.apk"
+
+          {
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "APP_VERSION_NAME=${APP_VERSION_NAME}"
+            echo "APP_VERSION_CODE=${APP_VERSION_CODE}"
+            echo "RELEASE_CHANNEL=${RELEASE_CHANNEL}"
+            echo "RELEASE_CHANNEL_LABEL=${RELEASE_CHANNEL_LABEL}"
+            echo "IS_PRERELEASE=${IS_PRERELEASE}"
+            echo "MAKE_LATEST=${MAKE_LATEST}"
+            echo "ASSET_NAME=${ASSET_NAME}"
+          } >> "${GITHUB_ENV}"
+
+          echo "Resolved: tag=${RELEASE_TAG}, versionName=${APP_VERSION_NAME}, versionCode=${APP_VERSION_CODE}, channel=${RELEASE_CHANNEL}, prerelease=${IS_PRERELEASE}, latest=${MAKE_LATEST}, asset=${ASSET_NAME}"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -57,18 +206,15 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --stacktrace
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease -PappVersionName="${APP_VERSION_NAME}" -PappVersionCode="${APP_VERSION_CODE}" --stacktrace
 
       - name: Rename and verify APK asset
         shell: bash
+        env:
+          PROMOTION_NOTE: ${{ inputs.promotion_note || '' }}
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            ASSET_NAME="FluentLyric-${GITHUB_REF_NAME}-release.apk"
-          else
-            ASSET_NAME="FluentLyric-dev.apk"
-          fi
+          set -euo pipefail
           cp app/build/outputs/apk/release/app-release.apk "${ASSET_NAME}"
-          echo "ASSET_NAME=${ASSET_NAME}" >> "${GITHUB_ENV}"
           APK_BYTES=$(stat -c%s "${ASSET_NAME}")
           APK_SHA256=$(sha256sum "${ASSET_NAME}" | awk '{print $1}')
           DEX_BYTES=$(unzip -l "${ASSET_NAME}" | awk '/classes[0-9]*\.dex$/{sum+=$1} END{print sum+0}')
@@ -84,25 +230,33 @@ jobs:
           SO_LIST=$(unzip -l "${ASSET_NAME}" | grep -E "libfluent_audio\.so|libquickjs\.so")
           echo "${SO_LIST}"
 
-          cat > release_body.md <<EOF
-          ## 校验信息（Release Verified）
-          - 资产文件：\`${ASSET_NAME}\`
-          - APK 大小：\`${APK_BYTES}\` bytes
-          - DEX 未压缩总大小：\`${DEX_BYTES}\` bytes
-          - SHA-256: \`${APK_SHA256}\`
-
-          ### 签名证书（\`apksigner verify --print-certs\`）
-          \`\`\`text
-          ${CERT_OUT}
-          \`\`\`
-
-          ### 原生库（音频引擎 / QuickJS 沙箱）
-          \`\`\`text
-          ${SO_LIST}
-          \`\`\`
-
-          > 首次从旧版 Debug 签名切换至正式统一签名时，请先在「设置 → 播放与存储 → 数据迁移备份」导出 zip，卸载旧版后再安装本版本并一键导入恢复。
-          EOF
+          {
+            echo "## 更新渠道"
+            echo "- 渠道：**${RELEASE_CHANNEL_LABEL}**（\`${RELEASE_CHANNEL}\`）"
+            echo "- 版本号：\`${APP_VERSION_NAME}\` (\`versionCode=${APP_VERSION_CODE}\`)"
+            echo "- 晋升策略：默认发布 Dev → 间隔 24 小时自动晋升 Beta → 下一个 Beta 未修复前序 Beta 的 bug 或静默满 24 小时无未关闭 \`bug\` issue 时自动发布正式版。"
+            if [[ -n "${PROMOTION_NOTE}" ]]; then
+              echo "- 晋升说明：${PROMOTION_NOTE}"
+            fi
+            echo ""
+            echo "## 校验信息（Release Verified）"
+            echo "- 资产文件：\`${ASSET_NAME}\`"
+            echo "- APK 大小：\`${APK_BYTES}\` bytes"
+            echo "- DEX 未压缩总大小：\`${DEX_BYTES}\` bytes"
+            echo "- SHA-256: \`${APK_SHA256}\`"
+            echo ""
+            echo "### 签名证书（\`apksigner verify --print-certs\`）"
+            echo '```text'
+            echo "${CERT_OUT}"
+            echo '```'
+            echo ""
+            echo "### 原生库（音频引擎 / QuickJS 沙箱）"
+            echo '```text'
+            echo "${SO_LIST}"
+            echo '```'
+            echo ""
+            echo "> 首次从旧版 Debug 签名切换至正式统一签名时，请先在「设置 → 播放与存储 → 数据迁移备份」导出 zip，卸载旧版后再安装本版本并一键导入恢复。"
+          } > release_body.md
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -111,10 +265,13 @@ jobs:
           path: ${{ env.ASSET_NAME }}
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE_TAG != ''
         uses: softprops/action-gh-release@v2
         with:
-          name: FluentLyric ${{ github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: FluentLyric ${{ env.RELEASE_TAG }} (${{ env.RELEASE_CHANNEL_LABEL }})
+          prerelease: ${{ env.IS_PRERELEASE == 'true' }}
+          make_latest: ${{ env.MAKE_LATEST }}
           body_path: release_body.md
           generate_release_notes: true
           files: ${{ env.ASSET_NAME }}

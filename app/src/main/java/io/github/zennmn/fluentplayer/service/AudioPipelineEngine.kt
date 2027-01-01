@@ -164,6 +164,10 @@ class NativePcmAudioSink(
         return baseMediaPositionUs + deltaUs
     }
 
+    override fun getAudioTrackBufferSizeUs(): Long =
+        if (usingFallback || nativeHandle == 0L) fallbackSink.audioTrackBufferSizeUs
+        else C.TIME_UNSET
+
     override fun configure(inputFormat: Format, specifiedBufferSize: Int, outputChannels: IntArray?) {
         lastConfiguredFormat = inputFormat
         lastSpecifiedBufferSize = specifiedBufferSize

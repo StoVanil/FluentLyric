@@ -30,12 +30,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.zennmn.fluentplayer.core.ActiveDownloadTask
 import io.github.zennmn.fluentplayer.core.DownloadStatus
 import io.github.zennmn.fluentplayer.core.DownloadedSongRecord
 import io.github.zennmn.fluentplayer.core.ListeningStatsSnapshot
+import io.github.zennmn.fluentplayer.core.TrackListenStat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import io.github.zennmn.fluentplayer.core.ncm.NcmAudioQuality
 import io.github.zennmn.fluentplayer.core.ncm.NcmComment
 import io.github.zennmn.fluentplayer.core.ncm.NcmCommentsPage
@@ -218,14 +223,55 @@ fun FluentSongWikiSheet(
     onOpenArtist: ((Long) -> Unit)?,
     onOpenAlbum: ((Long) -> Unit)?,
     onDismiss: () -> Unit,
+    personalStat: TrackListenStat? = null,
 ) {
     val colors = FluentTheme.colors
+    val firstListenText = remember(personalStat?.firstPlayedAtMs) {
+        val ts = personalStat?.firstPlayedAtMs ?: 0L
+        if (ts > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
+        else "尚未记录"
+    }
     FluentBottomSheet(
         visible = song != null,
         onDismiss = onDismiss,
         title = "歌曲百科",
         subtitle = song?.let { "${it.name} — ${it.artists}" },
     ) {
+        // Personal listening stats card (shown immediately even while wiki loads or fails)
+        FluentCard(
+            modifier = Modifier.fillMaxWidth(),
+            backgroundColor = colors.cardSecondary,
+            contentPadding = PaddingValues(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FluentText("我的听歌记录", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FluentText("个人累计播放", style = FluentTheme.typography.badge, color = colors.textSecondary)
+                        val count = personalStat?.playCount ?: 0
+                        val mins = (personalStat?.totalDurationMs ?: 0L) / 60_000L
+                        FluentText(
+                            text = if (mins > 0L) "$count 次 · $mins 分钟" else "$count 次",
+                            style = FluentTheme.typography.title.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accent,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FluentText("第一次听", style = FluentTheme.typography.badge, color = colors.textSecondary)
+                        FluentText(
+                            text = firstListenText,
+                            style = FluentTheme.typography.bodyStrong,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
         if (loading && wiki == null) {
             FluentCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(18.dp)) {
                 FluentText("正在加载歌曲百科…", style = FluentTheme.typography.caption, color = colors.textSecondary)

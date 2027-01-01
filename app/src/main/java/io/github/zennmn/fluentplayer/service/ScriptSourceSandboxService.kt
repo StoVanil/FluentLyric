@@ -36,6 +36,9 @@ class ScriptSourceSandboxService : Service() {
                 val replyTo = msg.replyTo ?: return
                 val b = msg.data ?: return
                 val action = b.getString(KEY_ACTION).orEmpty()
+                val headerKeys = b.getStringArrayList(KEY_HEADER_KEYS).orEmpty()
+                val headerVals = b.getStringArrayList(KEY_HEADER_VALS).orEmpty()
+                val headers = headerKeys.zip(headerVals).toMap()
                 val record = ScriptSourceRecord(
                     id = b.getString(KEY_ID).orEmpty(),
                     name = b.getString(KEY_NAME).orEmpty(),
@@ -43,6 +46,7 @@ class ScriptSourceSandboxService : Service() {
                     code = b.getString(KEY_CODE).orEmpty(),
                     sha256 = b.getString(KEY_SHA256).orEmpty(),
                     allowedDomains = b.getStringArrayList(KEY_DOMAINS).orEmpty(),
+                    requestHeaders = headers,
                 )
                 val track = SourceTrack(
                     sourceId = record.id,
@@ -137,6 +141,8 @@ class ScriptSourceSandboxService : Service() {
         const val KEY_CODE = "code"
         const val KEY_SHA256 = "sha256"
         const val KEY_DOMAINS = "domains"
+        const val KEY_HEADER_KEYS = "header_keys"
+        const val KEY_HEADER_VALS = "header_vals"
         const val KEY_QUALITY = "quality"
         const val KEY_QUERY = "query"
         const val KEY_LIMIT = "limit"

@@ -1667,10 +1667,13 @@ fun FluentSwipeSongRow(
             }
         }
 
+        val opaqueCardBg = if (colors.isDark) Color(0xFF282828) else Color(0xFFFDFDFD)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .clip(shape)
+                .background(opaqueCardBg, shape)
                 .then(
                     if (allowRight || allowLeft) {
                         Modifier.pointerInput(itemKey, allowRight, allowLeft) {

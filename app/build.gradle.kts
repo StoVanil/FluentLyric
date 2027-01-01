@@ -35,6 +35,9 @@ if (isReleasePackageRequested && !hasReleaseSigning) {
     error("release keystore not configured")
 }
 
+val overrideVersionName = (findProperty("appVersionName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+val overrideVersionCode = (findProperty("appVersionCode") as? String)?.trim()?.toIntOrNull()
+
 android {
     namespace = "io.github.zennmn.fluentplayer"
     compileSdk = 37
@@ -44,8 +47,8 @@ android {
         applicationId = "github.StoVanil.FluentLyric"
         minSdk = 26
         targetSdk = 35
-        versionCode = 26
-        versionName = "2.0.6"
+        versionCode = overrideVersionCode ?: 2000701
+        versionName = overrideVersionName ?: "2.0.7-dev.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_REPO", "\"StoVanil/FluentLyric\"")
         ndk {
@@ -127,8 +130,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
-    implementation("androidx.media3:media3-exoplayer:1.5.1")
-    implementation("androidx.media3:media3-session:1.5.1")
+    implementation("androidx.media3:media3-exoplayer:1.11.2")
+    implementation("androidx.media3:media3-session:1.11.2")
     implementation("dev.chrisbanes.haze:haze-android:1.7.2")
     implementation("com.github.Dimezis:BlurView:version-4.0.0")
     implementation("io.github.dokar3:quickjs-kt:1.1.3")

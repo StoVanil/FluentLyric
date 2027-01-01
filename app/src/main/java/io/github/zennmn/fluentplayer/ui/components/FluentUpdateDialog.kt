@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import io.github.zennmn.fluentplayer.core.update.AppUpdateState
+import io.github.zennmn.fluentplayer.core.update.UpdateChannel
 import io.github.zennmn.fluentplayer.core.update.UpdateStatus
 import io.github.zennmn.fluentplayer.formatFileSize
 import io.github.zennmn.fluentplayer.ui.theme.FluentTheme
@@ -62,13 +63,15 @@ fun FluentUpdateDialog(
                         containerColor = colors.accentContainer,
                         contentColor = colors.accent,
                     )
-                    if (release.isPrerelease) {
-                        FluentBadge(
-                            text = "预发布",
-                            containerColor = colors.controlFill,
-                            contentColor = colors.textSecondary,
-                        )
-                    }
+                    FluentBadge(
+                        text = when (release.channel) {
+                            UpdateChannel.DEV -> "Dev"
+                            UpdateChannel.BETA -> "Beta"
+                            UpdateChannel.STABLE -> "正式版"
+                        },
+                        containerColor = if (release.channel == UpdateChannel.STABLE) colors.accentContainer else colors.controlFill,
+                        contentColor = if (release.channel == UpdateChannel.STABLE) colors.accent else colors.textSecondary,
+                    )
                     if (release.publishedAt.length >= 10) {
                         FluentText(
                             text = release.publishedAt.take(10),

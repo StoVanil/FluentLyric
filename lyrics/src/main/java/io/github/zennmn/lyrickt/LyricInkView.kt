@@ -2244,8 +2244,9 @@ internal class LyricInkView(
             val scale = emphasisFrame?.scale ?: 1f
             val shiftX = if (emphasisFrame == null) 0f else
                 (glyph.x + glyph.width / 2f) * (1f - scale) + em * emphasisFrame.translateXEm * scale
-            val shiftY = if (emphasisFrame == null) em * lift else
-                pivotY * (1f - scale) + em * (emphasisFrame.floatYEm + emphasisFrame.translateYEm * scale)
+            val wordFloatBoost = if (block.backing) 1.55f else 2.5f
+            val shiftY = if (emphasisFrame == null) em * lift * wordFloatBoost else
+                pivotY * (1f - scale) + em * (emphasisFrame.floatYEm * 1.45f + emphasisFrame.translateYEm * scale)
             if (emphasisFrame != null && glowAlpha != 0) {
                 glyph.ink.drawHalo(canvas, glowPaint, glowAlpha, emphasisFrame.glowAlpha,
                     em * emphasisFrame.glowRadiusEm, scale, shiftX, shiftY, retainTexture = keepGlyphTextures)

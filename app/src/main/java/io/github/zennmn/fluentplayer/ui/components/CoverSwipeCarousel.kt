@@ -41,6 +41,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
@@ -86,10 +87,12 @@ fun CoverSwipeCarousel(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp.dp
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val motionProfile = LocalMotionCurvePreset.current.profile()
-    val spacingPx = with(density) { (coverSize + 28.dp).toPx() }
+    val minOffscreenSpacingDp = (screenWidthDp + coverSize) * 0.5f + 24.dp
+    val spacingPx = with(density) { maxOf(coverSize + 28.dp, minOffscreenSpacingDp).toPx() }
     val thresholdPx = with(density) { (coverSize * 0.26f).coerceAtLeast(60.dp).toPx() }
     val flingVelThresholdPx = with(density) { 620.dp.toPx() }
 

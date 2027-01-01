@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -97,6 +98,9 @@ import io.github.zennmn.fluentplayer.core.ncm.NcmSong
 import io.github.zennmn.fluentplayer.core.ncm.NcmUserDetail
 import io.github.zennmn.fluentplayer.formatTime
 import io.github.zennmn.fluentplayer.ui.components.CardRevealOrigin
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import io.github.zennmn.fluentplayer.ui.components.longPressCopy
 import io.github.zennmn.fluentplayer.ui.components.FluentAccentButton
 import io.github.zennmn.fluentplayer.ui.components.FluentBadge
 import io.github.zennmn.fluentplayer.ui.components.FluentCard
@@ -116,6 +120,7 @@ import io.github.zennmn.fluentplayer.ui.components.rememberListScrollVelocity
 import kotlinx.coroutines.delay
 import io.github.zennmn.fluentplayer.ui.theme.FluentIcons
 import io.github.zennmn.fluentplayer.ui.theme.FluentTheme
+import io.github.zennmn.fluentplayer.ui.theme.LocalFluentWindowInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -160,6 +165,7 @@ fun NcmEntityFullScreenScaffold(
     previewBitmap: Bitmap? = null,
     initialShowcaseMode: Boolean = false,
     stickySubtitle: String = "",
+    bottomInsetPadding: PaddingValues = PaddingValues(0.dp),
     onRefresh: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     tabContent: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
@@ -379,7 +385,9 @@ fun NcmEntityFullScreenScaffold(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(1f),
-                    contentPadding = PaddingValues(bottom = navBottomPad + 28.dp),
+                    contentPadding = PaddingValues(
+                        bottom = maxOf(navBottomPad, bottomInsetPadding.calculateBottomPadding()) + 28.dp,
+                    ),
                 ) {
                     item(key = "entity_x_profile_header") {
                         Column(
@@ -844,6 +852,7 @@ fun ArtistDetailScreen(
     colorSchemeModeIndex: Int = 0,
     previewBitmap: Bitmap? = null,
     initialShowcaseMode: Boolean = false,
+    bottomInsetPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
 ) {
     var selectedTab by remember(detail.artist.id) { mutableIntStateOf(1) } // Default to 音乐
@@ -882,6 +891,7 @@ fun ArtistDetailScreen(
         previewBitmap = previewBitmap,
         initialShowcaseMode = initialShowcaseMode,
         stickySubtitle = "${detail.artist.musicSize} 首单曲 · ${detail.artist.albumSize} 张专辑",
+        bottomInsetPadding = bottomInsetPadding,
         modifier = modifier,
     ) {
         when (tabFade.displayedTab) {
@@ -958,6 +968,16 @@ fun ArtistDetailScreen(
     }
 }
 
+enum class AlbumDetailStyle(val id: String, val label: String) {
+    FULL_BLEED("full_bleed", "全出血大图"),
+    CARD_HERO("card_hero", "悬浮卡片");
+
+    companion object {
+        fun fromId(id: String?): AlbumDetailStyle =
+            entries.firstOrNull { it.id == id } ?: FULL_BLEED
+    }
+}
+
 @Composable
 fun AlbumDetailScreen(
     detail: NcmAlbumDetail,
@@ -976,127 +996,888 @@ fun AlbumDetailScreen(
     colorSchemeModeIndex: Int = 0,
     previewBitmap: Bitmap? = null,
     initialShowcaseMode: Boolean = false,
+    albumStyle: AlbumDetailStyle = AlbumDetailStyle.FULL_BLEED,
+    onToggleAlbumStyle: ((AlbumDetailStyle) -> Unit)? = null,
+    bottomInsetPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
 ) {
-    var selectedTab by remember(detail.album.id) { mutableIntStateOf(1) }
-    val tabFade = rememberSegmentedTabTransition(selectedTab)
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val inPreview = LocalInspectionMode.current
+    val windowInfo = LocalFluentWindowInfo.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
     val colors = FluentTheme.colors
     val dateStr = formatPublishDate(detail.album.publishTimeMs)
+    val yearStr = dateStr.take(4)
+    var localStyle by remember(albumStyle) { mutableStateOf(albumStyle) }
+    val activeStyle = if (onToggleAlbumStyle != null) albumStyle else localStyle
+    val toggleStyle: () -> Unit = {
+        val next = if (activeStyle == AlbumDetailStyle.FULL_BLEED) AlbumDetailStyle.CARD_HERO else AlbumDetailStyle.FULL_BLEED
+        localStyle = next
+        onToggleAlbumStyle?.invoke(next)
+    }
 
-    NcmEntityFullScreenScaffold(
-        parentLabel = "网易云",
-        childLabel = "专辑",
-        title = detail.album.name,
-        subtitle = listOfNotNull(
-            detail.album.artistName.takeIf { it.isNotBlank() },
-            dateStr.takeIf { it.isNotBlank() },
-            "${detail.songs.size} 首",
-        ).joinToString(" · "),
-        heroImageUrl = detail.album.coverUrl,
-        avatarUrl = detail.album.coverUrl,
-        entityShape = EntityShape.ROUNDED_RECT,
-        featuredSongLabel = "主打曲目",
-        featuredSong = detail.songs.firstOrNull(),
-        tabs = listOf("信息", "音乐", "专辑"),
-        selectedTab = selectedTab,
-        onSelectTab = { selectedTab = it },
-        isFollowed = detail.isSubscribed,
-        followLabel = "收藏",
-        followedLabel = "已收藏",
-        onToggleFollow = onToggleSubscribe,
-        onPlayAll = { onPlaySongs(detail.songs, 0) },
-        playAllEnabled = detail.songs.isNotEmpty(),
-        onPlayFeaturedSong = { s ->
-            val idx = detail.songs.indexOfFirst { it.id == s.id }.coerceAtLeast(0)
-            onPlaySongs(detail.songs, idx)
-        },
-        onBack = onBack,
-        colorSchemeModeIndex = colorSchemeModeIndex,
-        previewBitmap = previewBitmap,
-        initialShowcaseMode = initialShowcaseMode,
-        stickySubtitle = "${detail.songs.size} 首曲目",
-        modifier = modifier,
-    ) {
-        when (tabFade.displayedTab) {
-            0 -> item(key = "album_info") {
-                Column(
-                    modifier = Modifier
-                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+    var coverBitmap by remember(detail.album.coverUrl, previewBitmap) { mutableStateOf(previewBitmap) }
+    var seedColor by remember(detail.album.coverUrl, previewBitmap) {
+        mutableStateOf<Color?>(previewBitmap?.let { runCatching { extractArtworkSeedColor(it) }.getOrNull() })
+    }
+    LaunchedEffect(detail.album.coverUrl) {
+        if (inPreview || detail.album.coverUrl.isBlank()) return@LaunchedEffect
+        val bmp = ArtworkImageLoader.load(context, detail.album.coverUrl, lowRes = false)
+        if (bmp != null) {
+            coverBitmap = bmp
+            seedColor = runCatching { extractArtworkSeedColor(bmp) }.getOrNull()
+        }
+    }
+
+    val albumDarkBase = lerp(Color(0xFF060A12), seedColor ?: Color(0xFF0D2840), 0.28f)
+    val listState = rememberLazyListState()
+    val pullOffset = remember { Animatable(0f) }
+    var showSearchBar by remember(detail.album.id) { mutableStateOf(false) }
+    var searchQuery by remember(detail.album.id) { mutableStateOf("") }
+    var showMoreInfo by remember(detail.album.id) { mutableStateOf(false) }
+
+    val filteredSongs = remember(detail.songs, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) detail.songs
+        else detail.songs.filter {
+            it.name.contains(q, ignoreCase = true) ||
+                it.artists.contains(q, ignoreCase = true) ||
+                it.album.contains(q, ignoreCase = true)
+        }
+    }
+
+    val maxPullPx = with(density) { 120.dp.toPx() }
+    val statusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val heroHeightDp = 390.dp + statusTopDp
+    val stickyBarHeightPx = with(density) { (56.dp + statusTopDp).toPx() }
+    val heroHeightPx = with(density) { heroHeightDp.toPx() }
+
+    val nestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < 0f && pullOffset.value > 0f) {
+                    val consumedY = available.y.coerceAtLeast(-pullOffset.value)
+                    val next = (pullOffset.value + consumedY).coerceAtLeast(0f)
+                    scope.launch { pullOffset.snapTo(next) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (
+                    source == NestedScrollSource.UserInput &&
+                    available.y > 0f &&
+                    listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0
                 ) {
-                    FluentSettingsExpander(title = "专辑简介", leadingIcon = FluentIcons.Info, initiallyExpanded = true) {
-                        FluentExpanderRow(indentWithIcon = false) {
-                            FluentText(
-                                text = detail.album.description.ifBlank { "暂无专辑简介。" },
-                                style = FluentTheme.typography.body.copy(lineHeight = 20.sp),
-                                color = colors.textSecondary,
+                    val resistance = 1f - (pullOffset.value / (maxPullPx * 1.45f)).coerceIn(0f, 0.72f)
+                    val next = (pullOffset.value + available.y * 0.58f * resistance).coerceIn(0f, maxPullPx)
+                    scope.launch { pullOffset.snapTo(next) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (pullOffset.value > 0f) {
+                    pullOffset.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 360f))
+                    return Velocity(0f, available.y)
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val scrollPx = if (listState.firstVisibleItemIndex > 0) heroHeightPx else listState.firstVisibleItemScrollOffset.toFloat()
+    val stickyRatio = ((scrollPx - (heroHeightPx - stickyBarHeightPx * 2.1f)) / stickyBarHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val pullRatio = (pullOffset.value / maxPullPx).coerceIn(0f, 1f)
+    val heroScale = 1f + pullRatio * 0.22f
+    val heroBlurDp = pullRatio * 10f
+
+    // Tablet / wide landscape two-column layout (Comment #4)
+    if (windowInfo.isWide) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(albumDarkBase),
+        ) {
+            if (coverBitmap != null) {
+                Image(
+                    bitmap = coverBitmap!!.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = 0.28f,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                Modifier.blur(48.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                            } else Modifier,
+                        ),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(albumDarkBase.copy(alpha = 0.65f), albumDarkBase.copy(alpha = 0.88f)),
+                        ),
+                    ),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .padding(bottom = maxOf(navBottomDp, bottomInsetPadding.calculateBottomPadding())),
+            ) {
+                // Left column: Album hero cover + title/meta + Shuffle/Play/Subscribe
+                Box(
+                    modifier = Modifier
+                        .weight(0.42f)
+                        .fillMaxHeight()
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.36f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                            .clickable(onClick = onBack),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        FluentIcon(FluentIcons.ChevronLeft, "返回", tint = Color.White, modifier = Modifier.size(19.dp))
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = 44.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                    val artRadius = if (activeStyle == AlbumDetailStyle.CARD_HERO) 20.dp else 14.dp
+                    Box(
+                        modifier = Modifier
+                            .size(if (windowInfo.isShortHeight) 150.dp else 230.dp)
+                            .clip(RoundedCornerShape(artRadius))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(artRadius)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (coverBitmap != null) {
+                            Image(
+                                bitmap = coverBitmap!!.asImageBitmap(),
+                                contentDescription = detail.album.name,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
                             )
+                        } else {
+                            FluentIcon(FluentIcons.Album, null, tint = Color.White, modifier = Modifier.size(56.dp))
                         }
                     }
-                    FluentSettingsExpander(title = "发行信息", leadingIcon = FluentIcons.Album, initiallyExpanded = true) {
-                        FluentExpanderRow(
-                            indentWithIcon = false,
+                    Spacer(Modifier.height(16.dp))
+                    FluentText(
+                        text = detail.album.name,
+                        style = FluentTheme.typography.titleLarge.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.longPressCopy(text = detail.album.name, label = "专辑名"),
+                    )
+                    FluentText(
+                        text = detail.album.artistName,
+                        style = FluentTheme.typography.subtitle.copy(fontSize = 15.sp),
+                        color = Color.White.copy(alpha = 0.86f),
+                        maxLines = 1,
+                        modifier = Modifier.longPressCopy(
+                            text = detail.album.artistName,
+                            label = "歌手名",
                             onClick = if (detail.album.artistId > 0L) ({ onOpenArtist(detail.album.artistId) }) else null,
+                        ),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    FluentText(
+                        text = listOfNotNull(
+                            detail.album.company.takeIf { it.isNotBlank() },
+                            yearStr.takeIf { it.isNotBlank() },
+                            "${detail.songs.size} 首",
+                            "Lossless",
+                        ).joinToString(" · "),
+                        style = FluentTheme.typography.badge,
+                        color = Color.White.copy(alpha = 0.64f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                .clickable(enabled = detail.songs.isNotEmpty()) { onPlaySongs(detail.songs.shuffled(), 0) },
+                            contentAlignment = Alignment.Center,
                         ) {
-                            FluentText("艺人", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary, modifier = Modifier.weight(1f))
-                            FluentText(detail.album.artistName, style = FluentTheme.typography.caption, color = colors.accent)
+                            FluentIcon(FluentIcons.Shuffle, "随机播放", tint = Color.White, modifier = Modifier.size(18.dp))
                         }
-                        if (dateStr.isNotBlank()) {
-                            FluentExpanderRow(showTopDivider = true, indentWithIcon = false) {
-                                FluentText("发行日期", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary, modifier = Modifier.weight(1f))
-                                FluentText(dateStr, style = FluentTheme.typography.caption, color = colors.textSecondary)
+                        Box(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .width(136.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .clickable(enabled = detail.songs.isNotEmpty()) { onPlaySongs(detail.songs, 0) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FluentIcon(FluentIcons.Play, null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                                FluentText("播放", style = FluentTheme.typography.bodyStrong, color = Color.Black)
                             }
                         }
-                        if (detail.album.company.isNotBlank()) {
-                            FluentExpanderRow(showTopDivider = true, indentWithIcon = false) {
-                                FluentText("发行公司", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary, modifier = Modifier.weight(1f))
-                                FluentText(detail.album.company, style = FluentTheme.typography.caption, color = colors.textSecondary)
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(if (detail.isSubscribed) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.14f))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                .clickable(onClick = onToggleSubscribe),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FluentIcon(if (detail.isSubscribed) FluentIcons.Check else FluentIcons.Add, "收藏专辑", tint = Color.White, modifier = Modifier.size(19.dp))
+                        }
+                    }
+                    }
+                }
+                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.10f)))
+                // Right column: action pill bar + track list + artist albums
+                Column(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FluentText("曲目列表（${filteredSongs.size}）", style = FluentTheme.typography.subtitle, color = Color.White)
+                        Row(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.36f))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Box(modifier = Modifier.size(32.dp).clip(CircleShape).clickable { toggleStyle() }, contentAlignment = Alignment.Center) {
+                                FluentIcon(if (activeStyle == AlbumDetailStyle.CARD_HERO) FluentIcons.ViewList else FluentIcons.ViewGrid, "切换样式", tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                            Box(modifier = Modifier.size(32.dp).clip(CircleShape).clickable { showSearchBar = !showSearchBar }, contentAlignment = Alignment.Center) {
+                                FluentIcon(FluentIcons.Search, "专辑内搜索", tint = if (showSearchBar) colors.accent else Color.White, modifier = Modifier.size(16.dp))
+                            }
+                            Box(modifier = Modifier.size(32.dp).clip(CircleShape).clickable { scope.launch { listState.animateScrollToItem(0) } }, contentAlignment = Alignment.Center) {
+                                FluentIcon(FluentIcons.ChevronUp, "回到顶部", tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                            Box(modifier = Modifier.size(32.dp).clip(CircleShape).clickable { showMoreInfo = !showMoreInfo }, contentAlignment = Alignment.Center) {
+                                FluentIcon(FluentIcons.MoreHorizontal, "专辑详情", tint = if (showMoreInfo) colors.accent else Color.White, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+                    if (showSearchBar) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FluentIcon(FluentIcons.Search, null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(15.dp))
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (searchQuery.isEmpty()) {
+                                    FluentText("搜索专辑内歌曲或歌手...", style = FluentTheme.typography.caption, color = Color.White.copy(alpha = 0.52f))
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    textStyle = FluentTheme.typography.body.copy(color = Color.White),
+                                    cursorBrush = SolidColor(Color.White),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (activeStyle == AlbumDetailStyle.CARD_HERO) 6.dp else 0.dp),
+                    ) {
+                        itemsIndexed(filteredSongs, key = { _, s -> "wide_album_song_${s.id}" }) { idx, song ->
+                            val isFav = song.id in favoriteIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (activeStyle == AlbumDetailStyle.CARD_HERO) {
+                                            Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color.White.copy(alpha = 0.08f))
+                                                .border(0.6.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                                        } else Modifier,
+                                    )
+                                    .longPressCopy(
+                                        text = "${song.name} - ${song.artists}",
+                                        label = "曲目信息",
+                                        onClick = {
+                                            val origIdx = detail.songs.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+                                            onPlaySongs(detail.songs, origIdx)
+                                        },
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                FluentText("${idx + 1}", style = FluentTheme.typography.caption, color = Color.White.copy(alpha = 0.56f), modifier = Modifier.width(26.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    FluentText(song.name, style = FluentTheme.typography.bodyStrong, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    FluentText(song.artists, style = FluentTheme.typography.caption, color = Color.White.copy(alpha = 0.68f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (song.durationMs > 0L) {
+                                    FluentText(formatTime(song.durationMs), style = FluentTheme.typography.badge, color = Color.White.copy(alpha = 0.56f), modifier = Modifier.padding(end = 10.dp))
+                                }
+                                FluentIcon(
+                                    imageVector = if (isFav) FluentIcons.HeartFilled else FluentIcons.Heart,
+                                    contentDescription = if (isFav) "取消收藏" else "收藏",
+                                    tint = if (isFav) Color(0xFFFF5A79) else Color.White.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(18.dp).clickable { onToggleFavorite(song) },
+                                )
                             }
                         }
                     }
                 }
             }
-            1 -> itemsIndexed(
-                items = detail.songs,
-                key = { _, s -> "album_song_${s.id}" },
-            ) { idx, song ->
+        }
+        return
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(albumDarkBase)
+            .nestedScroll(nestedScroll),
+    ) {
+        // Full-bleed hero artwork backdrop (Figure 1 Apple Music album style)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(heroHeightDp + with(density) { (pullOffset.value - scrollPx.coerceAtMost(heroHeightPx * 0.7f)).coerceAtLeast(-heroHeightPx * 0.7f).toDp() })
+                .clipToBounds()
+                .zIndex(0f),
+        ) {
+            val activeBmp = coverBitmap
+            if (activeBmp != null) {
+                Image(
+                    bitmap = activeBmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = heroScale
+                            scaleY = heroScale
+                        }
+                        .then(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && heroBlurDp > 0.5f) {
+                                Modifier.blur(heroBlurDp.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                            } else Modifier,
+                        ),
+                )
+            } else {
                 Box(
                     modifier = Modifier
-                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .fillMaxSize()
+                        .background(
+                            Brush.linearGradient(
+                                listOf(seedColor ?: Color(0xFF1A3A5A), albumDarkBase),
+                            ),
+                        ),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 0.24f),
+                            0.42f to Color.Transparent,
+                            0.72f to albumDarkBase.copy(alpha = 0.58f),
+                            1.0f to albumDarkBase,
+                        ),
+                    ),
+            )
+        }
+
+        // Scrollable album content
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(1f),
+            contentPadding = PaddingValues(
+                bottom = maxOf(navBottomDp, bottomInsetPadding.calculateBottomPadding()) + 28.dp,
+            ),
+        ) {
+            item(key = "album_hero_spacer") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            top = if (activeStyle == AlbumDetailStyle.CARD_HERO) statusTopDp + 64.dp + with(density) { pullOffset.value.toDp() }
+                            else heroHeightDp - 150.dp + with(density) { pullOffset.value.toDp() },
+                            start = 20.dp,
+                            end = 20.dp,
+                        ),
+                    horizontalAlignment = if (activeStyle == AlbumDetailStyle.CARD_HERO) Alignment.CenterHorizontally else Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    NcmDetailSongRow(
-                        song = song,
-                        index = idx,
-                        isFavorited = song.id in favoriteIds,
-                        lowResArtwork = false,
-                        onClick = { onPlaySongs(detail.songs, idx) },
-                        onPlayNext = { onPlayNext(song) },
-                        onToggleFavorite = { onToggleFavorite(song) },
-                        onOpenComments = { onOpenComments(song) },
-                        onOpenWiki = { onOpenWiki(song) },
-                        onRequestDownload = { onRequestDownload(song) },
-                        modifier = Modifier.fluentCardReveal(
+                    if (activeStyle == AlbumDetailStyle.CARD_HERO) {
+                        Box(
+                            modifier = Modifier
+                                .size(196.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color.White.copy(alpha = 0.12f))
+                                .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(18.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (coverBitmap != null) {
+                                Image(
+                                    bitmap = coverBitmap!!.asImageBitmap(),
+                                    contentDescription = detail.album.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                FluentIcon(FluentIcons.Album, null, tint = Color.White, modifier = Modifier.size(56.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    FluentText(
+                        text = detail.album.name,
+                        style = FluentTheme.typography.titleLarge.copy(fontSize = 30.sp, fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.longPressCopy(text = detail.album.name, label = "专辑名"),
+                    )
+                    FluentText(
+                        text = detail.album.artistName,
+                        style = FluentTheme.typography.subtitle.copy(fontSize = 18.sp),
+                        color = Color.White.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.longPressCopy(
+                            text = detail.album.artistName,
+                            label = "歌手名",
+                            onClick = if (detail.album.artistId > 0L) ({ onOpenArtist(detail.album.artistId) }) else null,
+                        ),
+                    )
+                    FluentText(
+                        text = listOfNotNull(
+                            detail.album.company.takeIf { it.isNotBlank() },
+                            yearStr.takeIf { it.isNotBlank() },
+                            "${detail.songs.size} 首",
+                            "Lossless",
+                        ).joinToString(" · "),
+                        style = FluentTheme.typography.caption,
+                        color = Color.White.copy(alpha = 0.68f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    // Figure 1 3-button action row: circular Shuffle | big white capsule Play | circular Subscribe (+)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                .clickable(enabled = detail.songs.isNotEmpty()) {
+                                    onPlaySongs(detail.songs.shuffled(), 0)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FluentIcon(
+                                imageVector = FluentIcons.Shuffle,
+                                contentDescription = "随机播放",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .width(172.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .clickable(enabled = detail.songs.isNotEmpty()) {
+                                    onPlaySongs(detail.songs, 0)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FluentIcon(
+                                    imageVector = FluentIcons.Play,
+                                    contentDescription = null,
+                                    tint = Color.Black,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                FluentText(
+                                    text = "播放",
+                                    style = FluentTheme.typography.bodyStrong.copy(fontSize = 15.sp),
+                                    color = Color.Black,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(if (detail.isSubscribed) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.14f))
+                                .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                .clickable(onClick = onToggleSubscribe),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FluentIcon(
+                                imageVector = if (detail.isSubscribed) FluentIcons.Check else FluentIcons.Add,
+                                contentDescription = if (detail.isSubscribed) "已收藏专辑" else "收藏专辑",
+                                tint = Color.White,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+            }
+
+            if (showSearchBar) {
+                item(key = "album_inline_search") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.10f))
+                            .border(0.75.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FluentIcon(
+                            imageVector = FluentIcons.Search,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.72f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                FluentText(
+                                    text = "搜索专辑内歌曲或歌手...",
+                                    style = FluentTheme.typography.caption,
+                                    color = Color.White.copy(alpha = 0.52f),
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = FluentTheme.typography.body.copy(color = Color.White),
+                                cursorBrush = SolidColor(Color.White),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            FluentIcon(
+                                imageVector = FluentIcons.Close,
+                                contentDescription = "清除搜索",
+                                tint = Color.White.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { searchQuery = "" },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showMoreInfo) {
+                item(key = "album_more_info") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FluentText(
+                            text = "专辑简介",
+                            style = FluentTheme.typography.bodyStrong,
+                            color = Color.White,
+                        )
+                        FluentText(
+                            text = detail.album.description.ifBlank { "暂无专辑简介。" },
+                            style = FluentTheme.typography.caption.copy(lineHeight = 19.sp),
+                            color = Color.White.copy(alpha = 0.78f),
+                        )
+                        if (dateStr.isNotBlank()) {
+                            FluentText(
+                                text = "发行日期：$dateStr",
+                                style = FluentTheme.typography.badge,
+                                color = Color.White.copy(alpha = 0.62f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            itemsIndexed(
+                items = filteredSongs,
+                key = { _, s -> "album_song_${s.id}" },
+            ) { idx, song ->
+                val isFav = song.id in favoriteIds
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .fluentCardReveal(
                             itemKey = "album_song_${song.id}",
                             index = idx,
                             columns = 1,
                             origin = cardRevealOrigin,
-                        ),
+                        )
+                        .longPressCopy(
+                            text = "${song.name} - ${song.artists}",
+                            label = "曲目信息",
+                            onClick = {
+                                val origIdx = detail.songs.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+                                onPlaySongs(detail.songs, origIdx)
+                            },
+                        )
+                        .padding(horizontal = 20.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FluentText(
+                        text = "${idx + 1}",
+                        style = FluentTheme.typography.caption.copy(fontWeight = FontWeight.Medium),
+                        color = Color.White.copy(alpha = 0.56f),
+                        modifier = Modifier.width(28.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FluentText(
+                            text = song.name,
+                            style = FluentTheme.typography.bodyStrong.copy(fontSize = 15.sp),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FluentText(
+                            text = song.artists,
+                            style = FluentTheme.typography.caption,
+                            color = Color.White.copy(alpha = 0.68f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (song.durationMs > 0L) {
+                        FluentText(
+                            text = formatTime(song.durationMs),
+                            style = FluentTheme.typography.badge,
+                            color = Color.White.copy(alpha = 0.56f),
+                            modifier = Modifier.padding(end = 10.dp),
+                        )
+                    }
+                    FluentIcon(
+                        imageVector = if (isFav) FluentIcons.HeartFilled else FluentIcons.Heart,
+                        contentDescription = if (isFav) "取消收藏" else "收藏",
+                        tint = if (isFav) Color(0xFFFF5A79) else Color.White.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clickable { onToggleFavorite(song) },
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 48.dp, end = 20.dp)
+                        .height(0.5.dp)
+                        .background(Color.White.copy(alpha = 0.08f)),
+                )
+            }
+
+            if (detail.artistAlbums.isNotEmpty()) {
+                item(key = "album_more_header") {
+                    FluentText(
+                        text = "同艺人更多专辑",
+                        style = FluentTheme.typography.subtitle,
+                        color = Color.White.copy(alpha = 0.90f),
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
+                    )
+                }
+                itemsIndexed(
+                    items = detail.artistAlbums,
+                    key = { _, a -> "more_album_${a.id}" },
+                ) { _, album ->
+                    AlbumListCardRow(
+                        album = album,
+                        onClick = { onOpenAlbum(album) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
             }
-            else -> itemsIndexed(
-                items = detail.artistAlbums,
-                key = { _, a -> "more_album_${a.id}" },
-            ) { _, album ->
-                AlbumListCardRow(
-                    album = album,
-                    onClick = { onOpenAlbum(album) },
+        }
+
+        // Sticky blurred header bar backing (appears as user scrolls past hero cover)
+        if (stickyRatio > 0.02f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp + statusTopDp)
+                    .background(albumDarkBase.copy(alpha = stickyRatio * 0.92f))
+                    .zIndex(2f),
+            ) {
+                FluentText(
+                    text = detail.album.name,
+                    style = FluentTheme.typography.bodyStrong.copy(fontSize = 16.sp),
+                    color = Color.White.copy(alpha = stickyRatio),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .graphicsLayer { alpha = tabFade.alpha; scaleX = tabFade.scale; scaleY = tabFade.scale }
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .align(Alignment.BottomStart)
+                        .padding(start = 68.dp, end = 152.dp, bottom = 15.dp)
+                        .graphicsLayer { translationY = (1f - stickyRatio) * 14f },
                 )
+            }
+        }
+
+        // Floating top bar: Left circular back button + Right frosted pill (Search | Top | More)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .zIndex(3f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.36f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                FluentIcon(
+                    imageVector = FluentIcons.ChevronLeft,
+                    contentDescription = "返回",
+                    tint = Color.White,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .height(38.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.36f))
+                    .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable { toggleStyle() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FluentIcon(
+                        imageVector = if (activeStyle == AlbumDetailStyle.CARD_HERO) FluentIcons.ViewList else FluentIcons.ViewGrid,
+                        contentDescription = "切换专辑样式",
+                        tint = if (activeStyle == AlbumDetailStyle.CARD_HERO) colors.accent else Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable { showSearchBar = !showSearchBar },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FluentIcon(
+                        imageVector = FluentIcons.Search,
+                        contentDescription = "专辑内搜索",
+                        tint = if (showSearchBar) colors.accent else Color.White,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            scope.launch { listState.animateScrollToItem(0) }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FluentIcon(
+                        imageVector = FluentIcons.ChevronUp,
+                        contentDescription = "回到顶部",
+                        tint = Color.White,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable { showMoreInfo = !showMoreInfo },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FluentIcon(
+                        imageVector = FluentIcons.MoreHorizontal,
+                        contentDescription = "专辑详情",
+                        tint = if (showMoreInfo) colors.accent else Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -1119,6 +1900,7 @@ fun UserDetailScreen(
     colorSchemeModeIndex: Int = 0,
     previewBitmap: Bitmap? = null,
     initialShowcaseMode: Boolean = false,
+    bottomInsetPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier,
 ) {
     var selectedTab by remember(detail.uid) { mutableIntStateOf(1) }
@@ -1148,6 +1930,7 @@ fun UserDetailScreen(
         followedLabel = "已关注",
         onToggleFollow = onToggleFollow,
         onPlayAll = { onPlaySongs(detail.topSongs, 0) },
+        bottomInsetPadding = bottomInsetPadding,
         playAllEnabled = detail.topSongs.isNotEmpty(),
         onPlayFeaturedSong = { s ->
             val idx = detail.topSongs.indexOfFirst { it.id == s.id }.coerceAtLeast(0)

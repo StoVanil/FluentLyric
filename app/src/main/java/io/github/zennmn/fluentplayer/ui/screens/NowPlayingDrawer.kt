@@ -155,6 +155,7 @@ import io.github.zennmn.fluentplayer.ui.components.fluentCrossfadeTransition
 import io.github.zennmn.fluentplayer.ui.components.fluentPressSpringScale
 import io.github.zennmn.fluentplayer.ui.components.fluentTabSlideTransition
 import io.github.zennmn.fluentplayer.ui.components.lerpMorphRect
+import io.github.zennmn.fluentplayer.ui.components.longPressCopy
 import io.github.zennmn.fluentplayer.ui.components.meiloXArtworkVisualFrame
 import io.github.zennmn.fluentplayer.ui.components.meiloXClosingDragFrame
 import io.github.zennmn.fluentplayer.ui.components.meiloXContainerSyncedRect
@@ -591,7 +592,7 @@ fun NowPlayingDrawer(
         var activeTitleLocalMorph by remember { mutableStateOf<MorphRect?>(null) }
         var activeTitleSp by remember { mutableFloatStateOf(22f) }
         var activeArtistSp by remember { mutableFloatStateOf(14f) }
-        val hideMorphArtwork = activeSourceArtwork != null && !isClosingDrag && sheetFrame.progress < 0.985f
+        val hideMorphArtwork = activeSourceArtwork != null && !isClosingDrag && sheetFrame.progress < 0.999f
         val updateCoverRect: (Rect, Float) -> Unit = { rect, corner ->
             // Ignore scaled bounds while the container shell is morphing to prevent size poisoning.
             if (rect.width > 1f && rect.height > 1f && sheetFrame.progress >= 0.995f && !isClosingDrag && !isReleasingFromDrag) {
@@ -642,15 +643,21 @@ fun NowPlayingDrawer(
                 )
                 .clip(shellShape),
         ) {
-            // Shell Layer 1: Borderless solid-to-dark base matching MiniPlayer tone (zero border, zero top line,
-            // zero live resize blur artifacts during fast container transform expansion).
+            // Shell Layer 1: Borderless acrylic blur matching MiniPlayer tone (zero border flash during expansion).
             if (sheetFrame.progress < 0.999f && !isClosingDrag) {
                 val miniSolidBase = if (FluentTheme.colors.isDark) FluentTheme.colors.layerFill else FluentTheme.colors.cardFill
                 val shellBg = lerp(miniSolidBase, darkBase, expandProgress.coerceIn(0f, 1f))
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(shellBg.copy(alpha = (1f - sheetFrame.backgroundAlpha * 0.85f).coerceIn(0f, 1f))),
+                FluentAcrylicSurface(
+                    acrylicEnabled = state.acrylicEnabled,
+                    hazeState = miniHazeState,
+                    blurTarget = miniBlurTarget,
+                    blurRadius = 28.dp,
+                    shape = shellShape,
+                    tintColor = shellBg.copy(alpha = (1f - sheetFrame.backgroundAlpha * 0.85f).coerceIn(0f, 1f)),
+                    borderColor = Color.Transparent,
+                    borderWidth = 0.dp,
+                    showTopHighlight = false,
+                    modifier = Modifier.fillMaxSize(),
                 ) {
                     if (sheetFrame.miniContentAlpha > 0.01f) {
                         val liveMini = rememberPlaybackProgress(state.positionMs, state.durationMs)
@@ -1092,14 +1099,19 @@ fun NowPlayingDrawer(
                         viewModel = viewModel,
                         layoutStyle = state.playerLayoutStyle,
                         hazeState = playerHazeState,
+                        blurTarget = playerBlurTarget,
                         darkBase = darkBase,
                         seedColor = seed,
                         effectiveBackdropLuminance = effectiveBackdropLuminance,
                         whitePalette = whitePalette,
                         accentColor = playerAccent,
+                        accentLightColor = playerAccentLight,
+                        onAccentColor = onPlayerAccent,
                         pureMode = pureMode,
                         chromeAlpha = chromeAlpha,
+                        topRightActions = topRightActions,
                         titleRightActions = titleRightActions,
+                        bottomActions = bottomActions,
                         onAction = dispatchAction,
                         onSingleTapInPure = onSingleTapInPure,
                         onUserScrollLyrics = onUserScrollInPure,
@@ -1267,7 +1279,7 @@ fun NowPlayingDrawer(
                             )
                         }
 
-                        val useLyricsHeaderCarousel = activeTab == 1 && tabMorphClamped > 0.99f && !hideMorphArtwork && chromeAlpha > 0.96f
+                        val useLyricsHeaderCarousel = activeTab == 1 && tabMorphClamped > 0.998f && !hideMorphArtwork && chromeAlpha > 0.96f
                         val prevQueueIdx = state.queue.peekPreviousIndex()
                         val nextQueueIdx = state.queue.peekNextIndex(autoAdvance = false)
                         val prevHeaderTrack = state.queue.items.getOrNull(prevQueueIdx)
@@ -1359,15 +1371,26 @@ fun NowPlayingDrawer(
                                     ) {
                                         FadingMarqueeText(
                                             text = snap.title,
-                                            style = FluentTheme.typography.title.copy(fontSize = 15.sp),
+                                            style = FluentTheme.typography.titleLarge.copy(fontSize = 15.sp, lineHeight = 20.sp),
                                             color = Color.White,
+                                            modifier = Modifier.longPressCopy(
+                                                text = snap.title,
+                                                label = "歌曲名",
+                                                enabled = isCenter,
+                                            ),
                                         )
                                         FluentText(
                                             text = snap.artist,
-                                            style = FluentTheme.typography.caption.copy(fontSize = 12.sp),
+                                            style = FluentTheme.typography.subtitle.copy(fontSize = 12.sp, lineHeight = 16.sp),
                                             color = Color.White.copy(alpha = 0.78f),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.longPressCopy(
+                                                text = snap.artist,
+                                                label = "歌手",
+                                                enabled = isCenter,
+                                                onClick = if (isCenter) onOpenArtist else null,
+                                            ),
                                         )
                                     }
                                     if (isCenter) {
@@ -1419,7 +1442,8 @@ fun NowPlayingDrawer(
                         val metaAlpha = if (useLyricsHeaderCarousel) 0f else (if (hideMorphArtwork && miniTitleRect != null) 0f else 1f) * (1f - tabMorphClamped + tabMorphClamped * chromeAlpha)
                         if (metaAlpha > 0.01f) {
                             val metaWidthDp = with(density) { metaWidthPx.toDp() }
-                            val metaScale = 1f + (15f / 22f - 1f) * tabMorphClamped
+                            val titleScale = 1f + (15f / 22f - 1f) * tabMorphClamped
+                            val artistScale = 1f + (12f / 14f - 1f) * tabMorphClamped
                             val albumSuffixAlpha = (1f - tabMorphClamped * 2.5f).coerceIn(0f, 1f)
                             Box(
                                 modifier = Modifier
@@ -1445,11 +1469,12 @@ fun NowPlayingDrawer(
                                     onAction = dispatchAction,
                                     onOpenArtist = onOpenArtist,
                                     onOpenAlbum = onOpenAlbum,
-                                    compact = false,
+                                    compact = tabMorphClamped > 0.5f,
                                     titleSizeOverride = 22.sp,
                                     artistSizeOverride = 14.sp,
                                     hideAlbumAndBadges = false,
-                                    textScaleOverride = metaScale,
+                                    titleScaleOverride = titleScale,
+                                    artistScaleOverride = artistScale,
                                     albumSuffixAlpha = albumSuffixAlpha,
                                 )
                             }
@@ -1791,32 +1816,42 @@ fun NowPlayingDrawer(
                 )
                 val safeTargetTitleSp = activeTitleSp.coerceAtLeast(14f)
                 val safeTargetArtistSp = activeArtistSp.coerceAtLeast(12f)
+                val pClamped = expandProgress.coerceIn(0f, 1f)
+                val flyingWidthPx = startTitle.width + (targetTitle.width - startTitle.width) * pClamped
                 val titleScale = ((14f + (safeTargetTitleSp - 14f) * expandProgress) / safeTargetTitleSp).coerceAtLeast(0.4f)
-                val tColor = lerp(miniTitleColor, Color.White, expandProgress.coerceIn(0f, 1f))
-                val aColor = lerp(miniSubtitleColor, Color.White.copy(alpha = 0.78f), expandProgress.coerceIn(0f, 1f))
+                val artistScale = ((12f + (safeTargetArtistSp - 12f) * expandProgress) / safeTargetArtistSp).coerceAtLeast(0.4f)
+                val tColor = lerp(miniTitleColor, Color.White, pClamped)
+                val aColor = lerp(miniSubtitleColor, Color.White.copy(alpha = 0.78f), pClamped)
                 val sourceSuffixAlpha = meiloXMiniContentAlpha(expandProgress)
                 Column(
                     modifier = Modifier
                         .offset { IntOffset(flyingTitle.left.roundToInt(), flyingTitle.top.roundToInt()) }
-                        .width(with(density) { targetTitle.width.toDp() })
-                        .graphicsLayer {
+                        .width(with(density) { flyingWidthPx.coerceAtLeast(48f).toDp() }),
+                    verticalArrangement = Arrangement.spacedBy((1f + 2f * pClamped).dp),
+                ) {
+                    FluentText(
+                        text = currentTrack.displayTitle,
+                        style = FluentTheme.typography.titleLarge.copy(fontSize = safeTargetTitleSp.sp),
+                        color = tColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.graphicsLayer {
                             scaleX = titleScale
                             scaleY = titleScale
                             transformOrigin = TransformOrigin(0f, 0f)
                         },
-                    verticalArrangement = Arrangement.spacedBy((1f + expandProgress).dp),
-                ) {
-                    FluentText(
-                        text = currentTrack.displayTitle,
-                        style = FluentTheme.typography.bodyStrong.copy(fontSize = safeTargetTitleSp.sp),
-                        color = tColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = artistScale
+                            scaleY = artistScale
+                            transformOrigin = TransformOrigin(0f, 0f)
+                        },
+                    ) {
                         FluentText(
                             text = currentTrack.displayArtist,
-                            style = FluentTheme.typography.caption.copy(fontSize = safeTargetArtistSp.sp),
+                            style = FluentTheme.typography.subtitle.copy(fontSize = safeTargetArtistSp.sp),
                             color = aColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1825,7 +1860,7 @@ fun NowPlayingDrawer(
                         if (sourceSuffixAlpha > 0.02f && state.lyricSourceLabel.isNotBlank()) {
                             FluentText(
                                 text = " · ${state.lyricSourceLabel}",
-                                style = FluentTheme.typography.caption.copy(fontSize = safeTargetArtistSp.sp),
+                                style = FluentTheme.typography.subtitle.copy(fontSize = safeTargetArtistSp.sp),
                                 color = aColor.copy(alpha = aColor.alpha * sourceSuffixAlpha),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1874,7 +1909,7 @@ private fun Modifier.pullDownToDismiss(
 }
 
 @Composable
-private fun TopRightActionButtons(
+internal fun TopRightActionButtons(
     actions: List<PlayerActionButton>,
     state: PlayerUiState,
     pureMode: Boolean,
@@ -1986,12 +2021,13 @@ private fun LyricsDockHost(
         transitionSpec = { fluentCrossfadeTransition(preset = curvePreset) },
         label = "lyricsControlsStyle",
     ) { style ->
-        if (style == PlayerControlsStyle.MACOS_IMMERSIVE) {
-            AppleImmersiveWhiteControls(
+        when (style) {
+            PlayerControlsStyle.MACOS_IMMERSIVE -> AppleImmersiveWhiteControls(
                 state = state,
                 viewModel = viewModel,
                 pureMode = pureMode,
                 hazeState = hazeState,
+                blurTarget = blurTarget,
                 tintSeed = tintSeed,
                 palette = whitePalette,
                 bottomActions = bottomActions,
@@ -1999,8 +2035,18 @@ private fun LyricsDockHost(
                 showSourceLabel = true,
                 onAction = onAction,
             )
-        } else {
-            LyricsDockControls(
+            PlayerControlsStyle.MINIMAL_WHITE_DOT -> MinimalWhiteDotControls(
+                state = state,
+                viewModel = viewModel,
+                pureMode = pureMode,
+                tintSeed = tintSeed,
+                palette = whitePalette,
+                bottomActions = bottomActions,
+                compact = true,
+                onOpenQuality = LocalOpenQualitySheet.current,
+                onAction = onAction,
+            )
+            PlayerControlsStyle.FLUENT -> LyricsDockControls(
                 state = state,
                 viewModel = viewModel,
                 pureMode = pureMode,
@@ -2125,6 +2171,7 @@ private fun LyricsDockControls(
                 ) {
                     AnimatedPlayPauseIcon(
                         isPlaying = state.isPlaying,
+                        isLoading = state.isBuffering,
                         contentDescription = if (state.isPlaying) "暂停" else "播放",
                         tint = onAccentColor,
                         iconSize = 22.dp,
@@ -2157,7 +2204,7 @@ private fun LyricsDockControls(
  * to the perceived luminance of the artwork backdrop (`ImmersiveWhitePalette`).
  */
 @Composable
-private fun AppleImmersiveWhiteControls(
+internal fun AppleImmersiveWhiteControls(
     state: PlayerUiState,
     viewModel: PlayerViewModel,
     pureMode: Boolean,
@@ -2256,23 +2303,15 @@ private fun AppleImmersiveWhiteControls(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val repeatActive = state.queue.repeatMode != RepeatMode.LIST
-            val repeatIcon = when (state.queue.repeatMode) {
-                RepeatMode.ONE -> FluentIcons.RepeatOne
-                RepeatMode.SHUFFLE -> FluentIcons.Shuffle
-                else -> FluentIcons.RepeatAll
-            }
-            AppleWhiteGlassCircleButton(
-                icon = repeatIcon,
-                contentDescription = "播放模式",
+            TransportSideSlotButton(
+                action = state.transportLeftAction,
+                state = state,
+                pureMode = pureMode,
+                tintColor = Color.White.copy(alpha = palette.primaryAlpha),
+                secondaryTintColor = Color.White.copy(alpha = palette.secondaryAlpha),
                 size = if (compact) 36.dp else 40.dp,
                 iconSize = if (compact) 18.dp else 20.dp,
-                highlighted = repeatActive,
-                palette = palette,
-                fillBrush = if (repeatActive) chipActiveFillBrush else chipFillBrush,
-                hazeState = if (state.acrylicEnabled) hazeState else null,
-                glassStyle = glassStyle,
-                onClick = { viewModel.cycleRepeatMode() },
+                onAction = onAction,
             )
             MeiloXSkipIconButton(
                 onClick = { viewModel.skipPrevious() },
@@ -2299,6 +2338,7 @@ private fun AppleImmersiveWhiteControls(
             ) {
                 AnimatedPlayPauseIcon(
                     isPlaying = state.isPlaying,
+                    isLoading = state.isBuffering,
                     contentDescription = if (state.isPlaying) "暂停" else "播放",
                     tint = Color.White.copy(alpha = palette.primaryAlpha),
                     iconSize = if (compact) 30.dp else 36.dp,
@@ -2313,24 +2353,16 @@ private fun AppleImmersiveWhiteControls(
                 size = skipBtnSize,
                 iconSize = if (compact) 28.dp else 32.dp,
             )
-            Box(
-                modifier = Modifier
-                    .height(if (compact) 34.dp else 38.dp)
-                    .clip(CircleShape)
-                    .clickable {
-                        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f)
-                        val idx = speeds.indexOfFirst { kotlin.math.abs(it - state.playbackSpeed) < 0.05f }
-                        viewModel.setPlaybackSpeed(speeds[(idx + 1) % speeds.size])
-                    }
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                FluentText(
-                    text = "${state.playbackSpeed}x",
-                    style = FluentTheme.typography.badge,
-                    color = Color.White.copy(alpha = palette.primaryAlpha),
-                )
-            }
+            TransportSideSlotButton(
+                action = state.transportRightAction,
+                state = state,
+                pureMode = pureMode,
+                tintColor = Color.White.copy(alpha = palette.primaryAlpha),
+                secondaryTintColor = Color.White.copy(alpha = palette.secondaryAlpha),
+                size = if (compact) 36.dp else 40.dp,
+                iconSize = if (compact) 18.dp else 20.dp,
+                onAction = onAction,
+            )
         }
 
         // Transparent bottom quick-action items (highlighted with bright white + dot indicator)
@@ -2859,20 +2891,31 @@ private fun AlbumControlsHost(
         transitionSpec = { fluentCrossfadeTransition(preset = curvePreset) },
         label = "albumControlsStyle",
     ) { style ->
-        if (style == PlayerControlsStyle.MACOS_IMMERSIVE) {
-            AppleImmersiveWhiteControls(
+        when (style) {
+            PlayerControlsStyle.MACOS_IMMERSIVE -> AppleImmersiveWhiteControls(
                 state = state,
                 viewModel = viewModel,
                 pureMode = pureMode,
                 hazeState = hazeState,
+                blurTarget = blurTarget,
                 tintSeed = tintSeed,
                 palette = whitePalette,
                 bottomActions = bottomActions,
                 compact = compact,
                 onAction = onAction,
             )
-        } else {
-            TransportAndQuickActions(
+            PlayerControlsStyle.MINIMAL_WHITE_DOT -> MinimalWhiteDotControls(
+                state = state,
+                viewModel = viewModel,
+                pureMode = pureMode,
+                tintSeed = tintSeed,
+                palette = whitePalette,
+                bottomActions = bottomActions,
+                compact = compact,
+                onOpenQuality = LocalOpenQualitySheet.current,
+                onAction = onAction,
+            )
+            PlayerControlsStyle.FLUENT -> TransportAndQuickActions(
                 state = state,
                 viewModel = viewModel,
                 pureMode = pureMode,
@@ -2902,7 +2945,8 @@ private fun TrackMetaBlock(
     titleSizeOverride: TextUnit = TextUnit.Unspecified,
     artistSizeOverride: TextUnit = TextUnit.Unspecified,
     hideAlbumAndBadges: Boolean = false,
-    textScaleOverride: Float = 1f,
+    titleScaleOverride: Float = 1f,
+    artistScaleOverride: Float = 1f,
     albumSuffixAlpha: Float = 1f,
 ) {
     val currentTrack = state.queue.currentTrack
@@ -2927,15 +2971,7 @@ private fun TrackMetaBlock(
                     (fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 }) togetherWith
                         (fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 3 })
                 },
-                modifier = Modifier
-                    .weight(1f)
-                    .graphicsLayer {
-                        if (textScaleOverride != 1f) {
-                            scaleX = textScaleOverride
-                            scaleY = textScaleOverride
-                            transformOrigin = TransformOrigin(0f, 0f)
-                        }
-                    },
+                modifier = Modifier.weight(1f),
                 label = "trackMetaSwap",
             ) { _ ->
                 Column(
@@ -2945,9 +2981,30 @@ private fun TrackMetaBlock(
                         text = currentTrack?.displayTitle ?: "未选择曲目",
                         style = titleStyle,
                         color = Color.White,
+                        modifier = Modifier
+                            .graphicsLayer {
+                                if (titleScaleOverride != 1f) {
+                                    scaleX = titleScaleOverride
+                                    scaleY = titleScaleOverride
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                }
+                            }
+                            .longPressCopy(
+                                text = currentTrack?.displayTitle.orEmpty(),
+                                label = "歌曲名",
+                                enabled = currentTrack != null,
+                            ),
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                if (artistScaleOverride != 1f) {
+                                    scaleX = artistScaleOverride
+                                    scaleY = artistScaleOverride
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                }
+                            },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         FluentText(
@@ -2959,7 +3016,12 @@ private fun TrackMetaBlock(
                             modifier = Modifier
                                 .weight(1f, fill = false)
                                 .clip(RoundedCornerShape(4.dp))
-                                .clickable(enabled = currentTrack != null) { onOpenArtist() },
+                                .longPressCopy(
+                                    text = currentTrack?.displayArtist.orEmpty(),
+                                    label = "歌手",
+                                    enabled = currentTrack != null,
+                                    onClick = { if (currentTrack != null) onOpenArtist() },
+                                ),
                         )
                         if (!hideAlbumAndBadges && albumSuffixAlpha > 0.01f && currentTrack != null && currentTrack.metadata.album.isNotBlank()) {
                             FluentText(
@@ -2976,7 +3038,12 @@ private fun TrackMetaBlock(
                                 modifier = Modifier
                                     .weight(1f, fill = false)
                                     .clip(RoundedCornerShape(4.dp))
-                                    .clickable(enabled = albumSuffixAlpha > 0.2f) { onOpenAlbum() },
+                                    .longPressCopy(
+                                        text = currentTrack.metadata.album,
+                                        label = "专辑",
+                                        enabled = albumSuffixAlpha > 0.2f,
+                                        onClick = { if (albumSuffixAlpha > 0.2f) onOpenAlbum() },
+                                    ),
                             )
                         }
                     }
@@ -3111,7 +3178,220 @@ internal fun TitleRightActionButtons(
 }
 
 @Composable
-private fun TransportAndQuickActions(
+private fun TransportSideSlotButton(
+    action: PlayerActionButton,
+    state: PlayerUiState,
+    pureMode: Boolean,
+    tintColor: Color,
+    secondaryTintColor: Color,
+    size: Dp,
+    iconSize: Dp,
+    onAction: (PlayerActionButton) -> Unit,
+) {
+    val isFav = state.queue.currentTrack?.ncmSongId?.let { it in state.activeFavoriteSongIds } == true
+    val highlighted = (action == PlayerActionButton.REPEAT_MODE && state.queue.repeatMode != RepeatMode.LIST) ||
+        (action == PlayerActionButton.FAVORITE && isFav) ||
+        (action == PlayerActionButton.PURE_MODE && pureMode) ||
+        (action == PlayerActionButton.INCOGNITO && state.incognitoMode) ||
+        (action == PlayerActionButton.VIPER_DSP && state.viperConfig.masterEnabled) ||
+        (action == PlayerActionButton.SLEEP_TIMER && (state.sleepTimerRemainingMs > 0L || state.sleepTimerStopAfterCurrent))
+    if (action == PlayerActionButton.SPEED) {
+        Box(
+            modifier = Modifier
+                .height(size)
+                .clip(CircleShape)
+                .clickable { onAction(action) }
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            FluentText(
+                text = "${state.playbackSpeed}x",
+                style = FluentTheme.typography.badge,
+                color = tintColor,
+            )
+        }
+    } else {
+        FluentSubtleIconButton(
+            onClick = { onAction(action) },
+            imageVector = actionIconFor(action, state),
+            contentDescription = action.label,
+            tint = when {
+                action == PlayerActionButton.FAVORITE && isFav -> Color(0xFFFF6B81)
+                highlighted -> tintColor
+                else -> secondaryTintColor
+            },
+            containerColor = Color.Transparent,
+            size = size,
+            iconSize = iconSize,
+        )
+    }
+}
+
+@Composable
+internal fun MinimalWhiteDotControls(
+    state: PlayerUiState,
+    viewModel: PlayerViewModel,
+    pureMode: Boolean,
+    tintSeed: Color,
+    palette: ImmersiveWhitePalette,
+    bottomActions: List<PlayerActionButton>,
+    compact: Boolean = false,
+    onOpenQuality: () -> Unit = LocalOpenQualitySheet.current,
+    onAction: (PlayerActionButton) -> Unit,
+) {
+    val liveProgress = rememberPlaybackProgress(state.positionMs, state.durationMs)
+    val duration = liveProgress.durationMs.coerceAtLeast(1L)
+    val repeatIcon = when (state.queue.repeatMode) {
+        RepeatMode.ONE -> FluentIcons.RepeatOne
+        RepeatMode.SHUFFLE -> FluentIcons.Shuffle
+        else -> FluentIcons.RepeatAll
+    }
+    val repeatActive = state.queue.repeatMode != RepeatMode.LIST
+    val qualityLabel = resolvePlayerQualityLabel(state)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = if (compact) 0.dp else 2.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            MinimalWhiteDotSlider(
+                value = liveProgress.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
+                valueRange = 0f..duration.toFloat(),
+                tintSeed = tintSeed,
+                palette = palette,
+                trackKey = state.queue.currentTrack?.id,
+                onValueChange = { viewModel.previewSeek(it.toLong()) },
+                onValueChangeFinished = { viewModel.seekTo(it.toLong()) },
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                FluentText(
+                    text = formatTime(liveProgress.positionMs),
+                    style = FluentTheme.typography.badge,
+                    color = Color.White.copy(alpha = palette.secondaryAlpha),
+                )
+                FluentText(
+                    text = qualityLabel,
+                    style = FluentTheme.typography.badge,
+                    color = Color.White.copy(alpha = palette.secondaryAlpha * 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(onClick = onOpenQuality)
+                        .padding(horizontal = 6.dp),
+                )
+                FluentText(
+                    text = formatTime(liveProgress.durationMs),
+                    style = FluentTheme.typography.badge,
+                    color = Color.White.copy(alpha = palette.secondaryAlpha),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TransportSideSlotButton(
+                action = state.transportLeftAction,
+                state = state,
+                pureMode = pureMode,
+                tintColor = Color.White,
+                secondaryTintColor = Color.White.copy(alpha = palette.secondaryAlpha),
+                size = if (compact) 38.dp else 44.dp,
+                iconSize = if (compact) 19.dp else 22.dp,
+                onAction = onAction,
+            )
+            MeiloXSkipIconButton(
+                onClick = { viewModel.skipPrevious() },
+                imageVector = FluentIcons.SkipPrevious,
+                contentDescription = "上一首",
+                direction = -1,
+                tint = Color.White.copy(alpha = palette.primaryAlpha),
+                containerColor = Color.Transparent,
+                size = if (compact) 42.dp else 48.dp,
+                iconSize = if (compact) 24.dp else 28.dp,
+            )
+            val playInteraction = remember { MutableInteractionSource() }
+            Box(
+                modifier = Modifier
+                    .fluentPressSpringScale(playInteraction, pressedScale = 0.88f)
+                    .size(if (compact) 50.dp else 58.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = playInteraction,
+                        indication = androidx.compose.foundation.LocalIndication.current,
+                        onClick = { viewModel.togglePlayPause() },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                AnimatedPlayPauseIcon(
+                    isPlaying = state.isPlaying,
+                    isLoading = state.isBuffering,
+                    contentDescription = if (state.isPlaying) "暂停" else "播放",
+                    tint = Color.White.copy(alpha = palette.primaryAlpha),
+                    iconSize = if (compact) 30.dp else 36.dp,
+                )
+            }
+            MeiloXSkipIconButton(
+                onClick = { viewModel.skipNext() },
+                imageVector = FluentIcons.SkipNext,
+                contentDescription = "下一首",
+                direction = 1,
+                tint = Color.White.copy(alpha = palette.primaryAlpha),
+                containerColor = Color.Transparent,
+                size = if (compact) 42.dp else 48.dp,
+                iconSize = if (compact) 24.dp else 28.dp,
+            )
+            TransportSideSlotButton(
+                action = state.transportRightAction,
+                state = state,
+                pureMode = pureMode,
+                tintColor = Color.White,
+                secondaryTintColor = Color.White.copy(alpha = palette.secondaryAlpha),
+                size = if (compact) 38.dp else 44.dp,
+                iconSize = if (compact) 19.dp else 22.dp,
+                onAction = onAction,
+            )
+        }
+
+        if (bottomActions.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = if (compact) 0.dp else 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                bottomActions.forEach { action ->
+                    val highlighted = (action == PlayerActionButton.PURE_MODE && pureMode) ||
+                        (action == PlayerActionButton.INCOGNITO && state.incognitoMode) ||
+                        (action == PlayerActionButton.REPEAT_MODE && state.queue.repeatMode != RepeatMode.LIST) ||
+                        (action == PlayerActionButton.SLEEP_TIMER && (state.sleepTimerRemainingMs > 0L || state.sleepTimerStopAfterCurrent)) ||
+                        (action == PlayerActionButton.VIPER_DSP && state.viperConfig.masterEnabled)
+                    FluentSubtleIconButton(
+                        onClick = { onAction(action) },
+                        imageVector = actionIconFor(action, state),
+                        contentDescription = action.label,
+                        tint = if (highlighted) Color.White else Color.White.copy(alpha = palette.secondaryAlpha),
+                        containerColor = Color.Transparent,
+                        size = if (compact) 36.dp else 40.dp,
+                        iconSize = if (compact) 18.dp else 19.dp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TransportAndQuickActions(
     state: PlayerUiState,
     viewModel: PlayerViewModel,
     pureMode: Boolean,
@@ -3176,19 +3456,15 @@ private fun TransportAndQuickActions(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val repeatIcon = when (state.queue.repeatMode) {
-                RepeatMode.ONE -> FluentIcons.RepeatOne
-                RepeatMode.SHUFFLE -> FluentIcons.Shuffle
-                else -> FluentIcons.RepeatAll
-            }
-            val repeatActive = state.queue.repeatMode != RepeatMode.LIST
-            FluentSubtleIconButton(
-                onClick = { viewModel.cycleRepeatMode() },
-                imageVector = repeatIcon,
-                contentDescription = "播放模式",
-                tint = if (repeatActive) accentColor else Color.White.copy(alpha = 0.76f),
+            TransportSideSlotButton(
+                action = state.transportLeftAction,
+                state = state,
+                pureMode = pureMode,
+                tintColor = accentColor,
+                secondaryTintColor = Color.White.copy(alpha = 0.76f),
                 size = if (compact) 36.dp else 44.dp,
                 iconSize = if (compact) 18.dp else 20.dp,
+                onAction = onAction,
             )
             MeiloXSkipIconButton(
                 onClick = { viewModel.skipPrevious() },
@@ -3210,6 +3486,7 @@ private fun TransportAndQuickActions(
             ) {
                 AnimatedPlayPauseIcon(
                     isPlaying = state.isPlaying,
+                    isLoading = state.isBuffering,
                     contentDescription = if (state.isPlaying) "暂停" else "播放",
                     tint = onAccentColor,
                     iconSize = if (compact) 22.dp else 28.dp,
@@ -3226,22 +3503,16 @@ private fun TransportAndQuickActions(
                 iconSize = if (compact) 20.dp else 24.dp,
                 shape = RoundedCornerShape(FluentTheme.shapes.controlRadius),
             )
-            FluentStandardButton(
-                onClick = {
-                    val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f)
-                    val idx = speeds.indexOfFirst { kotlin.math.abs(it - state.playbackSpeed) < 0.05f }
-                    viewModel.setPlaybackSpeed(speeds[(idx + 1) % speeds.size])
-                },
-                backgroundColor = Color.White.copy(alpha = 0.10f),
-                borderColor = Color.White.copy(alpha = 0.20f),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = if (compact) 4.dp else 6.dp),
-            ) {
-                FluentText(
-                    text = "${state.playbackSpeed}x",
-                    style = FluentTheme.typography.badge,
-                    color = Color.White,
-                )
-            }
+            TransportSideSlotButton(
+                action = state.transportRightAction,
+                state = state,
+                pureMode = pureMode,
+                tintColor = accentColor,
+                secondaryTintColor = Color.White,
+                size = if (compact) 36.dp else 44.dp,
+                iconSize = if (compact) 18.dp else 20.dp,
+                onAction = onAction,
+            )
         }
 
         Row(

@@ -28,6 +28,7 @@ data class TrackListenStat(
     val playCount: Int = 0,
     val totalDurationMs: Long = 0L,
     val lastPlayedAtMs: Long = 0L,
+    val firstPlayedAtMs: Long = 0L,
 )
 
 data class ArtistListenStat(
@@ -96,6 +97,7 @@ class ListeningStatsAggregator {
             playCount = (prev?.playCount ?: 0) + 1,
             totalDurationMs = prev?.totalDurationMs ?: 0L,
             lastPlayedAtMs = nowMs,
+            firstPlayedAtMs = prev?.firstPlayedAtMs?.takeIf { it > 0L } ?: nowMs,
         )
         val day = todayKey(nowMs)
         val prevDay = dailyMap[day]
@@ -121,6 +123,7 @@ class ListeningStatsAggregator {
             playCount = (prev?.playCount ?: 1).coerceAtLeast(1),
             totalDurationMs = (prev?.totalDurationMs ?: 0L) + deltaMs,
             lastPlayedAtMs = nowMs,
+            firstPlayedAtMs = prev?.firstPlayedAtMs?.takeIf { it > 0L } ?: nowMs,
         )
         val day = todayKey(nowMs)
         val prevDay = dailyMap[day]
@@ -147,6 +150,16 @@ class ListeningStatsAggregator {
     fun clear() {
         trackMap.clear()
         dailyMap.clear()
+    }
+
+    fun getTrackStat(ncmSongId: Long?, uriString: String? = null): TrackListenStat? {
+        if (ncmSongId != null && ncmSongId > 0L) {
+            trackMap["ncm:$ncmSongId"]?.let { return it }
+        }
+        if (!uriString.isNullOrBlank()) {
+            trackMap["local:$uriString"]?.let { return it }
+        }
+        return null
     }
 
     fun snapshot(): ListeningStatsSnapshot {
@@ -194,6 +207,7 @@ class ListeningStatsAggregator {
                     put("playCount", t.playCount)
                     put("totalDurationMs", t.totalDurationMs)
                     put("lastPlayedAtMs", t.lastPlayedAtMs)
+                    put("firstPlayedAtMs", t.firstPlayedAtMs)
                 })
             }
         })
@@ -228,6 +242,7 @@ class ListeningStatsAggregator {
                 playCount = o.intVal("playCount"),
                 totalDurationMs = o.longVal("totalDurationMs"),
                 lastPlayedAtMs = o.longVal("lastPlayedAtMs"),
+                firstPlayedAtMs = o.longVal("firstPlayedAtMs").takeIf { it > 0L } ?: o.longVal("lastPlayedAtMs"),
             )
         }
         (root["daily"] as? JsonArray)?.forEach { elem ->
@@ -296,6 +311,12 @@ class ListeningStatsStore(context: Context) {
     fun loadSnapshot(): ListeningStatsSnapshot {
         ensureLoadedFromDisk()
         return aggregator.snapshot()
+    }
+
+    @Synchronized
+    fun getTrackStat(ncmSongId: Long?, uriString: String? = null): TrackListenStat? {
+        ensureLoadedFromDisk()
+        return aggregator.getTrackStat(ncmSongId, uriString)
     }
 
     @Synchronized

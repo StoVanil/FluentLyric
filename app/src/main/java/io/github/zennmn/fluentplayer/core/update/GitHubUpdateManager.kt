@@ -32,6 +32,36 @@ enum class GitHubMirrorPreset(
     CUSTOM("custom", "自定义", ""),
 }
 
+enum class UpdateChannel(
+    val id: String,
+    val label: String,
+    val description: String,
+) {
+    STABLE("stable", "正式版", "仅接收稳定正式版本"),
+    BETA("beta", "Beta", "Dev 发布满 24 小时自动晋升，同时接收正式版"),
+    DEV("dev", "Dev", "默认最快获取最新开发构建，同时接收 Beta 与正式版");
+
+    fun accepts(releaseChannel: UpdateChannel): Boolean = when (this) {
+        STABLE -> releaseChannel == STABLE
+        BETA -> releaseChannel == BETA || releaseChannel == STABLE
+        DEV -> true
+    }
+
+    companion object {
+        fun fromId(id: String?): UpdateChannel? =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) }
+
+        fun inferFromVersionName(versionName: String): UpdateChannel {
+            val lower = versionName.lowercase()
+            return when {
+                lower.contains("-dev") || lower.contains(".dev") -> DEV
+                lower.contains("-beta") || lower.contains(".beta") || lower.contains("-rc") -> BETA
+                else -> STABLE
+            }
+        }
+    }
+}
+
 data class GitHubReleaseAsset(
     val name: String,
     val downloadUrl: String,
@@ -49,6 +79,7 @@ data class GitHubReleaseInfo(
     val apkDownloadUrl: String?,
     val apkSizeBytes: Long,
     val isPrerelease: Boolean,
+    val channel: UpdateChannel = GitHubUpdateManager.classifyReleaseChannel(tagName, isPrerelease),
 )
 
 enum class UpdateStatus {
@@ -74,6 +105,7 @@ data class AppUpdateState(
     val lastCheckedAtMs: Long = 0L,
     val autoCheckOnStartup: Boolean = false,
     val githubRepo: String = BuildConfig.GITHUB_REPO,
+    val updateChannel: UpdateChannel = UpdateChannel.inferFromVersionName(BuildConfig.VERSION_NAME),
     val mirrorPreset: GitHubMirrorPreset = GitHubMirrorPreset.DIRECT,
     val customMirrorPrefix: String = "",
     val skippedVersionTag: String = "",
@@ -209,6 +241,24 @@ object GitHubUpdateManager {
         return ParsedSemVer(core, pre)
     }
 
+    fun classifyReleaseChannel(tagName: String, isPrerelease: Boolean): UpdateChannel {
+        val lower = tagName.trim().lowercase()
+        return when {
+            lower.contains("-dev") || lower.contains(".dev") -> UpdateChannel.DEV
+            lower.contains("-beta") || lower.contains(".beta") || lower.contains("-rc") -> UpdateChannel.BETA
+            isPrerelease -> UpdateChannel.BETA
+            else -> UpdateChannel.STABLE
+        }
+    }
+
+    private fun prereleaseStageRank(token: String): Int? = when (token.lowercase()) {
+        "dev", "nightly", "canary", "snapshot" -> 1
+        "alpha" -> 2
+        "beta" -> 3
+        "rc" -> 4
+        else -> null
+    }
+
     private fun comparePrerelease(remote: List<String>, local: List<String>): Int {
         val maxLen = maxOf(remote.size, local.size)
         for (i in 0 until maxLen) {
@@ -216,10 +266,13 @@ object GitHubUpdateManager {
             val l = local.getOrNull(i) ?: return 1
             val rNum = r.toIntOrNull()
             val lNum = l.toIntOrNull()
+            val rRank = if (rNum == null) prereleaseStageRank(r) else null
+            val lRank = if (lNum == null) prereleaseStageRank(l) else null
             val cmp = when {
                 rNum != null && lNum != null -> rNum.compareTo(lNum)
                 rNum != null && lNum == null -> -1
                 rNum == null && lNum != null -> 1
+                rRank != null && lRank != null -> rRank.compareTo(lRank)
                 else -> r.compareTo(l, ignoreCase = true)
             }
             if (cmp != 0) return cmp
@@ -271,6 +324,27 @@ object GitHubUpdateManager {
             if (info != null) return info
         }
         return null
+    }
+
+    fun parseGitHubReleaseListForChannel(
+        jsonText: String,
+        channel: UpdateChannel,
+    ): GitHubReleaseInfo? {
+        val array = runCatching { json.parseToJsonElement(jsonText).jsonArray }.getOrNull()
+            ?: return null
+        val candidates = mutableListOf<GitHubReleaseInfo>()
+        for (element in array) {
+            val obj = element as? JsonObject ?: continue
+            if (obj.booleanField("draft")) continue
+            val info = parseReleaseObject(obj) ?: continue
+            if (channel.accepts(info.channel)) {
+                candidates += info
+            }
+        }
+        return candidates.maxWithOrNull { a, b ->
+            val semCmp = compareSemVer(a.versionName, b.versionName)
+            if (semCmp != 0) semCmp else a.publishedAt.compareTo(b.publishedAt)
+        }
     }
 
     private fun parseReleaseObject(obj: JsonObject): GitHubReleaseInfo? {
@@ -329,34 +403,79 @@ object GitHubUpdateManager {
         return if (trimmedUrl.startsWith(normalizedPrefix)) trimmedUrl else "$normalizedPrefix$trimmedUrl"
     }
 
-    suspend fun fetchLatestRelease(repoInput: String): Result<GitHubReleaseInfo> =
+    suspend fun fetchLatestRelease(
+        repoInput: String,
+        channel: UpdateChannel = UpdateChannel.STABLE,
+    ): Result<GitHubReleaseInfo> =
         withContext(Dispatchers.IO) {
             val repo = normalizeGitHubRepo(repoInput)
                 ?: return@withContext Result.failure(IllegalArgumentException("GitHub 仓库格式无效，应为 owner/repo"))
 
             try {
-                val latestResult = httpGet("https://api.github.com/repos/$repo/releases/latest")
-                when (latestResult.code) {
-                    in 200..299 -> {
-                        val parsed = parseGitHubReleaseJson(latestResult.body)
-                            ?: return@withContext Result.failure(IllegalStateException("无法解析 GitHub Release 数据"))
-                        Result.success(parsed)
-                    }
-                    404 -> {
-                        val listResult = httpGet("https://api.github.com/repos/$repo/releases?per_page=5")
-                        if (listResult.code in 200..299) {
-                            val parsed = parseGitHubReleaseListJson(listResult.body)
-                                ?: return@withContext Result.failure(IllegalStateException("仓库暂未发布任何 Release"))
-                            Result.success(parsed)
-                        } else {
-                            Result.failure(IllegalStateException("未找到仓库 $repo 或暂无可用 Release（HTTP ${listResult.code}）"))
+                if (channel == UpdateChannel.STABLE) {
+                    val latestResult = httpGet("https://api.github.com/repos/$repo/releases/latest")
+                    when (latestResult.code) {
+                        in 200..299 -> {
+                            val parsed = parseGitHubReleaseJson(latestResult.body)
+                            if (parsed != null && parsed.channel == UpdateChannel.STABLE) {
+                                return@withContext Result.success(parsed)
+                            }
+                            val listResult = httpGet("https://api.github.com/repos/$repo/releases?per_page=30")
+                            if (listResult.code in 200..299) {
+                                val stable = parseGitHubReleaseListForChannel(listResult.body, UpdateChannel.STABLE)
+                                    ?: return@withContext Result.failure(
+                                        IllegalStateException("正式版渠道暂无可用 Release，可切换 Beta / Dev 渠道"),
+                                    )
+                                return@withContext Result.success(stable)
+                            }
+                            return@withContext Result.failure(
+                                IllegalStateException("正式版渠道暂无可用 Release，可切换 Beta / Dev 渠道"),
+                            )
+                        }
+                        404 -> {
+                            val listResult = httpGet("https://api.github.com/repos/$repo/releases?per_page=30")
+                            if (listResult.code in 200..299) {
+                                val parsed = parseGitHubReleaseListForChannel(listResult.body, UpdateChannel.STABLE)
+                                    ?: return@withContext Result.failure(
+                                        IllegalStateException("正式版渠道暂无可用 Release，可切换 Beta / Dev 渠道"),
+                                    )
+                                return@withContext Result.success(parsed)
+                            } else {
+                                return@withContext Result.failure(
+                                    IllegalStateException("未找到仓库 $repo 或暂无可用 Release（HTTP ${listResult.code}）"),
+                                )
+                            }
+                        }
+                        403 -> {
+                            return@withContext Result.failure(
+                                IllegalStateException("GitHub API 访问受限（可能触发频率限制，请稍后重试）"),
+                            )
+                        }
+                        else -> {
+                            return@withContext Result.failure(
+                                IllegalStateException("检查更新失败（HTTP ${latestResult.code}）"),
+                            )
                         }
                     }
-                    403 -> {
-                        Result.failure(IllegalStateException("GitHub API 访问受限（可能触发频率限制，请稍后重试）"))
-                    }
-                    else -> {
-                        Result.failure(IllegalStateException("检查更新失败（HTTP ${latestResult.code}）"))
+                } else {
+                    val listResult = httpGet("https://api.github.com/repos/$repo/releases?per_page=30")
+                    when (listResult.code) {
+                        in 200..299 -> {
+                            val parsed = parseGitHubReleaseListForChannel(listResult.body, channel)
+                                ?: return@withContext Result.failure(
+                                    IllegalStateException("当前渠道暂无可用 Release"),
+                                )
+                            Result.success(parsed)
+                        }
+                        403 -> {
+                            Result.failure(IllegalStateException("GitHub API 访问受限（可能触发频率限制，请稍后重试）"))
+                        }
+                        404 -> {
+                            Result.failure(IllegalStateException("未找到仓库 $repo 或暂无可用 Release（HTTP 404）"))
+                        }
+                        else -> {
+                            Result.failure(IllegalStateException("检查更新失败（HTTP ${listResult.code}）"))
+                        }
                     }
                 }
             } catch (e: Exception) {

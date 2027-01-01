@@ -1,12 +1,21 @@
 package io.github.zennmn.fluentplayer.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -16,6 +25,9 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.size
@@ -36,10 +48,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
@@ -766,8 +783,9 @@ fun fluentCrossfadeTransition(
 }
 
 enum class PlayerControlsStyle(val id: String, val label: String) {
-    FLUENT("fluent", "默认 Fluent"),
-    MACOS_IMMERSIVE("macos", "Apple 沉浸白透"),
+    FLUENT("fluent", "Fluent"),
+    MACOS_IMMERSIVE("macos", "Apple"),
+    MINIMAL_WHITE_DOT("minimal_dot", "网易云"),
 }
 
 enum class PlayerLayoutStyle(val id: String, val label: String) {
@@ -1072,7 +1090,43 @@ fun AnimatedPlayPauseIcon(
     tint: Color,
     iconSize: Dp,
     modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
 ) {
+    if (isLoading) {
+        val inf = rememberInfiniteTransition(label = "playBtnLoading")
+        val rotState = inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 820, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "playBtnLoadingRot",
+        )
+        val strokeWidthDp = (iconSize * 0.11f).coerceIn(1.8.dp, 3.dp)
+        Canvas(
+            modifier = modifier
+                .size(iconSize)
+                .graphicsLayer { rotationZ = rotState.value },
+        ) {
+            val strokePx = strokeWidthDp.toPx()
+            drawArc(
+                color = tint.copy(alpha = 0.24f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = tint,
+                startAngle = -90f,
+                sweepAngle = 105f,
+                useCenter = false,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+            )
+        }
+        return
+    }
     var displayedPlaying by remember { mutableStateOf(isPlaying) }
     val scale = remember { Animatable(1f) }
     LaunchedEffect(isPlaying) {
@@ -1114,5 +1168,32 @@ fun AnimatedPlayPauseIcon(
                 scaleY = scale.value
                 alpha = (scale.value / 1f).coerceIn(0.3f, 1f)
             },
+    )
+}
+
+fun copyTextWithFeedback(context: Context, label: String, text: String) {
+    if (text.isBlank()) return
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    val preview = if (text.length > 28) text.take(28) + "…" else text
+    Toast.makeText(context, "已复制：$preview", Toast.LENGTH_SHORT).show()
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.longPressCopy(
+    text: String,
+    label: String = "FluentLyric",
+    enabled: Boolean = true,
+    onClick: (() -> Unit)? = null,
+): Modifier = composed {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    if (!enabled || text.isBlank()) return@composed this
+    combinedClickable(
+        onClick = { onClick?.invoke() },
+        onLongClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            copyTextWithFeedback(context, label, text)
+        },
     )
 }

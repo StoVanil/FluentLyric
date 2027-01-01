@@ -422,4 +422,11 @@ object FluentIcons {
         ))
     }
 
+    // ic_fluent_add_24_regular.xml
+    val Add: ImageVector by lazy {
+        officialIcon("FluentAdd", listOf(
+            "M11.75 3a0.75 0.75 0 0 1 0.743 0.648L12.5 3.75V11h7.25a0.75 0.75 0 0 1 0.102 1.493L19.75 12.5H12.5v7.25a0.75 0.75 0 0 1-1.493 0.102L11 19.75V12.5H3.75a0.75 0.75 0 0 1-0.102-1.493L3.75 11H11V3.75a0.75 0.75 0 0 1 0.75-0.75z",
+        ))
+    }
+
 }

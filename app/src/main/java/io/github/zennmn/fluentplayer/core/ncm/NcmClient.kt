@@ -1109,6 +1109,42 @@ class NcmClient(context: Context) {
     }
 
     /**
+     * Fetches cloud recently played songs for the signed-in primary NetEase account.
+     * Falls back cleanly to an empty list when offline or incognito.
+     */
+    suspend fun getRecentSongs(limit: Int = 100): Result<List<NcmSong>> = withContext(Dispatchers.IO) {
+        if (incognitoMode || !hasLoginCookie()) return@withContext Result.success(emptyList())
+        runCatchingCancellable {
+            val safeLimit = limit.coerceIn(1, 300)
+            val res = if (useExternalServer && serverBaseUrl.isNotBlank()) {
+                serverGet(
+                    "/record/recent/song",
+                    mapOf("limit" to safeLimit.toString(), "timestamp" to System.currentTimeMillis().toString()),
+                    isAudioUrlRequest = false,
+                )
+            } else {
+                directPost(
+                    uri = "/api/play-record/song/list",
+                    data = buildJsonObject { put("limit", safeLimit) },
+                    mode = CryptoMode.EAPI,
+                    isAudioUrlRequest = false,
+                )
+            }
+            val listArr = res.body["data"]?.jsonObject?.get("list")?.jsonArray
+                ?: res.body["allData"]?.jsonArray
+                ?: return@runCatchingCancellable emptyList()
+            val songObjs = buildJsonArray {
+                for (el in listArr) {
+                    val obj = el as? JsonObject ?: continue
+                    val songData = (obj["data"] as? JsonObject) ?: (obj["song"] as? JsonObject) ?: obj
+                    add(songData)
+                }
+            }
+            parseSongsArray(songObjs)
+        }
+    }
+
+    /**
      * Likes or unlikes a song on the primary NetEase account (`isAudioUrlRequest = false`).
      * Tries EAPI first then falls back to WEAPI to reduce risk-control rejections.
      */
@@ -1485,6 +1521,30 @@ class NcmClient(context: Context) {
                 )
             }
             val arr = res.body["data"]?.jsonArray ?: return@runCatchingCancellable emptyList()
+            parseSongsArray(arr)
+        }
+    }
+
+    suspend fun getSimilarSongs(songId: Long): Result<List<NcmSong>> = withContext(Dispatchers.IO) {
+        if (songId <= 0L) return@withContext Result.success(emptyList())
+        ensureAnonymousIfNeeded()
+        runCatchingCancellable {
+            val res = if (useExternalServer && serverBaseUrl.isNotBlank()) {
+                serverGet("/simi/song", mapOf("id" to songId.toString()))
+            } else {
+                directPost(
+                    uri = "/api/v1/discovery/simiSong",
+                    data = buildJsonObject {
+                        put("songid", songId.toString())
+                        put("offset", 0)
+                        put("limit", 30)
+                    },
+                    mode = CryptoMode.WEAPI,
+                )
+            }
+            val arr = res.body["songs"]?.jsonArray
+                ?: res.body["data"]?.jsonArray
+                ?: return@runCatchingCancellable emptyList()
             parseSongsArray(arr)
         }
     }

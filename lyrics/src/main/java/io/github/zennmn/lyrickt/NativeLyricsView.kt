@@ -92,7 +92,9 @@ open class NativeLyricsView @JvmOverloads constructor(
         internal val credits: String,
         internal val attribution: String,
         internal val breaks: Map<String, LyricWordBreaks>?,
-    )
+    ) {
+        val lyricDocument: LyricSong get() = document
+    }
 
     internal data class Row(val line: Int? = null, val gap: LyricTimeline.Interlude? = null) {
         val id: Long get() = line?.toLong() ?: gap?.let { -2L - it.nextLineIndex } ?: Long.MAX_VALUE

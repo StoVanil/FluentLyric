@@ -83,6 +83,7 @@ import io.github.zennmn.fluentplayer.core.PseudoWordGranularity
 import io.github.zennmn.fluentplayer.core.ncm.NcmAudioQuality
 import io.github.zennmn.fluentplayer.core.update.ApkUpdateInstaller
 import io.github.zennmn.fluentplayer.core.update.GitHubMirrorPreset
+import io.github.zennmn.fluentplayer.core.update.UpdateChannel
 import io.github.zennmn.fluentplayer.core.update.UpdateStatus
 import io.github.zennmn.fluentplayer.service.AudioOutputPipeline
 import io.github.zennmn.fluentplayer.ui.components.BlurPipeline
@@ -134,12 +135,14 @@ enum class SettingsCategory(
     val title: String,
     val subtitle: String,
 ) {
-    APPEARANCE("appearance", "外观与排版", "主题、Mica、亚克力、播放页样式与动画曲线"),
-    LYRICS("lyrics", "歌词渲染与交互", "字号、行距、对齐、偏移、在线源与逐字引擎"),
-    VIPER_DSP("viper", "ViPER4Android 调音", "10段均衡器、低音/清晰度、环绕声与电子管"),
-    NETEASE("netease", "网易云与账户", "主账号、共享 VIP、在线音质、服务器与无痕"),
-    PLAYBACK("playback", "播放与存储", "保存播放进度、歌词缓存与本地历史"),
-    ABOUT("about", "关于与更新", "v${BuildConfig.VERSION_NAME} · GitHub 更新与开源信息"),
+    APPEARANCE("appearance", "外观与主题", "深浅色、强调色、Mica/模糊、标题栏头图、列表排版与动效"),
+    PLAYER_UI("player_ui", "播放页与交互", "排版样式、控件样式、背景引擎、自定义按钮与收藏手势"),
+    LYRICS("lyrics", "歌词设置", "字号/行距/偏移/混色、在线源优先级、伪逐字与状态栏歌词"),
+    AUDIO_DSP("audio_dsp", "音频与调音", "音频输出管线、AAudio 独占与无缝/淡入淡出"),
+    VIPER_DSP("viper_dsp", "ViPER4Android 调音", "10 段均衡器、脉冲反馈、动态低音与空间混响"),
+    NETEASE("netease", "网易云与账户", "主账号、共享 VIP、无痕模式、置顶收藏替换与音质"),
+    STORAGE("storage", "存储与备份", "预加载档位、下载管理、缓存清理、迁移备份与听歌统计"),
+    ABOUT("about", "关于与更新", "v${BuildConfig.VERSION_NAME} · GitHub 更新与安全模式"),
 }
 
 @Composable
@@ -263,6 +266,7 @@ fun SettingsScreen(
                             onImportScriptSource = onImportScriptSource,
                             onPickHeroImage = onPickHeroImage,
                             onOpenErrorLogSheet = onOpenErrorLogSheet,
+                            onSelectCategory = onSelectCategory,
                         )
                     }
                 }
@@ -301,9 +305,11 @@ fun SettingsScreen(
             bannerBitmap = heroBannerBitmap,
             collapseProgress = activeCollapseProgress,
             showBackButton = selectedCategory != null && onOpenDrawer == null,
-            onNavigationClick = {
-                if (onOpenDrawer != null) onOpenDrawer()
-                else onSelectCategory(null)
+            onParentBreadcrumbClick = if (selectedCategory != null) ({ onSelectCategory(null) }) else null,
+            onNavigationClick = when {
+                selectedCategory != null && onOpenDrawer == null -> ({ onSelectCategory(null) })
+                windowInfo.useSideNavigation -> null
+                else -> onOpenDrawer
             },
             onToggleCollapse = if (showSettingsHero) {
                 { heroCollapseState.animateTo(!heroCollapseState.isCollapsed) }
@@ -385,6 +391,7 @@ fun SettingsScreen(
                         onImportScriptSource = onImportScriptSource,
                         onPickHeroImage = onPickHeroImage,
                         onOpenErrorLogSheet = onOpenErrorLogSheet,
+                        onSelectCategory = onSelectCategory,
                     )
                 }
             }
@@ -402,18 +409,22 @@ private fun SettingsCategoryRow(
     val colors = FluentTheme.colors
     val icon: ImageVector = when (category) {
         SettingsCategory.APPEARANCE -> FluentIcons.ColorPalette
+        SettingsCategory.PLAYER_UI -> FluentIcons.Play
         SettingsCategory.LYRICS -> FluentIcons.Lyrics
+        SettingsCategory.AUDIO_DSP -> FluentIcons.Speaker
         SettingsCategory.VIPER_DSP -> FluentIcons.Equalizer
         SettingsCategory.NETEASE -> FluentIcons.Cloud
-        SettingsCategory.PLAYBACK -> FluentIcons.Storage
+        SettingsCategory.STORAGE -> FluentIcons.Storage
         SettingsCategory.ABOUT -> FluentIcons.Info
     }
     val statusBadge: String? = when (category) {
-        SettingsCategory.APPEARANCE -> state.playerLayoutStyle.label
+        SettingsCategory.APPEARANCE -> state.motionCurvePreset.label
+        SettingsCategory.PLAYER_UI -> state.playerLayoutStyle.label
         SettingsCategory.LYRICS -> if (state.lyricOffsetMs != 0L) String.format(Locale.US, "%+.1fs", state.lyricOffsetMs / 1000.0) else null
-        SettingsCategory.VIPER_DSP -> if (state.viperConfig.masterEnabled) "已启用" else "直通"
+        SettingsCategory.AUDIO_DSP -> state.audioOutputPipeline.label
+        SettingsCategory.VIPER_DSP -> if (state.viperConfig.masterEnabled) "已开启" else "已关闭"
         SettingsCategory.NETEASE -> state.ncmAccount?.nickname?.take(6) ?: if (state.incognitoMode) "无痕" else "游客"
-        SettingsCategory.PLAYBACK -> if (state.rememberPlaybackProgress) "续播开" else null
+        SettingsCategory.STORAGE -> if (state.rememberPlaybackProgress) "续播开" else null
         SettingsCategory.ABOUT -> "v${BuildConfig.VERSION_NAME}"
     }
 
@@ -462,7 +473,7 @@ private fun SettingsCategoryRow(
                 FluentBadge(
                     text = statusBadge,
                     containerColor = if (selected) colors.cardFill else colors.controlFill,
-                    contentColor = if (category == SettingsCategory.VIPER_DSP && state.viperConfig.masterEnabled) colors.accent else colors.textSecondary,
+                    contentColor = if (category == SettingsCategory.AUDIO_DSP && state.viperConfig.masterEnabled) colors.accent else colors.textSecondary,
                 )
             }
             FluentIcon(
@@ -492,6 +503,7 @@ private fun SettingsCategoryDetail(
     onImportScriptSource: () -> Unit,
     onPickHeroImage: () -> Unit = {},
     onOpenErrorLogSheet: () -> Unit = {},
+    onSelectCategory: (SettingsCategory) -> Unit = {},
 ) {
     when (category) {
         SettingsCategory.APPEARANCE -> AppearanceSection(
@@ -500,7 +512,17 @@ private fun SettingsCategoryDetail(
             onOpenCustomizeButtons = onOpenCustomizeButtons,
             onPickHeroImage = onPickHeroImage,
         )
+        SettingsCategory.PLAYER_UI -> PlayerUiSection(
+            state = state,
+            viewModel = viewModel,
+            onOpenCustomizeButtons = onOpenCustomizeButtons,
+        )
         SettingsCategory.LYRICS -> LyricsCategorySection(state = state, viewModel = viewModel)
+        SettingsCategory.AUDIO_DSP -> AudioDspSection(
+            state = state,
+            viewModel = viewModel,
+            onOpenViperPage = { onSelectCategory(SettingsCategory.VIPER_DSP) },
+        )
         SettingsCategory.VIPER_DSP -> ViperDspContent(
             config = state.viperConfig,
             onUpdateConfig = { viewModel.updateViperConfig(it) },
@@ -513,7 +535,7 @@ private fun SettingsCategoryDetail(
             onOpenNcmLogin = onOpenNcmLogin,
             onOpenVipLogin = onOpenVipLogin,
         )
-        SettingsCategory.PLAYBACK -> PlaybackStorageSection(
+        SettingsCategory.STORAGE -> PlaybackStorageSection(
             state = state,
             viewModel = viewModel,
             onOpenDownloads = onOpenDownloads,
@@ -629,12 +651,6 @@ private fun AppearanceSection(
                     onCheckedChange = { viewModel.setMicaTintEnabled(it) },
                 )
                 FluentDivider()
-                PlayerBackgroundSettingsBlock(
-                    config = state.playerBackgroundConfig,
-                    onUpdate = { viewModel.updatePlayerBackgroundConfig(it) },
-                    onResetMode = { viewModel.resetPlayerBackgroundConfig(it) },
-                )
-                FluentDivider()
                 SwitchSettingRow(
                     title = "封面切换模糊渐变",
                     subtitle = "左右滑动与切歌时叠加失焦→清晰模糊渐变",
@@ -726,78 +742,6 @@ private fun AppearanceSection(
                         text = state.blurPipeline.desc,
                         style = FluentTheme.typography.badge,
                         color = colors.textSecondary,
-                    )
-                }
-            }
-        }
-
-        FluentCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                SwitchSettingRow(
-                    title = "开启歌词集成排版（样式二）",
-                    subtitle = "开启后直接采用极简歌词集成排版；点击歌词区可在样式二/三间切换",
-                    checked = state.lyricsIntegratedEnabled,
-                    onCheckedChange = { viewModel.setLyricsIntegratedEnabled(it) },
-                )
-                FluentDivider()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FluentText("播放页排版样式", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                    val layouts = PlayerLayoutStyle.entries
-                    FluentPivotTabs(
-                        tabs = layouts.map { it.label },
-                        selectedIndex = layouts.indexOf(state.playerLayoutStyle).coerceAtLeast(0),
-                        onSelect = { viewModel.setPlayerLayoutStyle(layouts[it]) },
-                    )
-                }
-                FluentDivider()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FluentText("经典模式底部控件样式", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                    val styles = PlayerControlsStyle.entries
-                    FluentPivotTabs(
-                        tabs = styles.map { it.label },
-                        selectedIndex = styles.indexOf(state.playerControlsStyle).coerceAtLeast(0),
-                        onSelect = { viewModel.setPlayerControlsStyle(styles[it]) },
-                    )
-                }
-                FluentDivider()
-                SwitchSettingRow(
-                    title = "隐藏播放页「专辑/歌词」标签栏",
-                    subtitle = "仅作用于经典双页模式",
-                    checked = state.hidePlayerTabBar,
-                    onCheckedChange = { viewModel.setHidePlayerTabBar(it) },
-                )
-                FluentDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenCustomizeButtons)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        FluentText("自定义播放页按钮", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                        FluentText(
-                            text = "右上角 ${state.topRightActions.size} 个（含必选更多）· 底部 ${state.bottomActions.size} 个",
-                            style = FluentTheme.typography.caption,
-                            color = colors.textSecondary,
-                        )
-                    }
-                    FluentIcon(
-                        imageVector = FluentIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = colors.textSecondary,
-                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
@@ -899,6 +843,257 @@ private fun AppearanceSection(
                         if (rowItems.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerUiSection(
+    state: PlayerUiState,
+    viewModel: PlayerViewModel,
+    onOpenCustomizeButtons: () -> Unit,
+) {
+    val colors = FluentTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FluentCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SwitchSettingRow(
+                    title = "开启歌词集成排版（样式二）",
+                    subtitle = "开启后直接采用极简歌词集成排版；点击歌词区可在样式二/三间切换",
+                    checked = state.lyricsIntegratedEnabled,
+                    onCheckedChange = { viewModel.setLyricsIntegratedEnabled(it) },
+                )
+                FluentDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FluentText("播放页排版样式", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                    val layouts = PlayerLayoutStyle.entries
+                    FluentPivotTabs(
+                        tabs = layouts.map { it.label },
+                        selectedIndex = layouts.indexOf(state.playerLayoutStyle).coerceAtLeast(0),
+                        onSelect = { viewModel.setPlayerLayoutStyle(layouts[it]) },
+                    )
+                }
+                FluentDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FluentText("播放控件样式（全排版通用）", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                    val styles = PlayerControlsStyle.entries
+                    FluentPivotTabs(
+                        tabs = styles.map { it.label },
+                        selectedIndex = styles.indexOf(state.playerControlsStyle).coerceAtLeast(0),
+                        onSelect = { viewModel.setPlayerControlsStyle(styles[it]) },
+                    )
+                    FluentText(
+                        text = "Fluent / Apple / 网易云可与任意排版自由组合",
+                        style = FluentTheme.typography.badge,
+                        color = colors.textSecondary,
+                    )
+                }
+                FluentDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FluentText("专辑详情页样式", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                    val albumStyles = AlbumDetailStyle.entries
+                    FluentPivotTabs(
+                        tabs = albumStyles.map { it.label },
+                        selectedIndex = albumStyles.indexOfFirst { it.id == state.albumDetailStyleId }.coerceAtLeast(0),
+                        onSelect = { viewModel.setAlbumDetailStyleId(albumStyles[it].id) },
+                    )
+                }
+                FluentDivider()
+                SwitchSettingRow(
+                    title = "隐藏播放页「专辑/歌词」标签栏",
+                    subtitle = "仅作用于经典双页模式",
+                    checked = state.hidePlayerTabBar,
+                    onCheckedChange = { viewModel.setHidePlayerTabBar(it) },
+                )
+                FluentDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenCustomizeButtons)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FluentText("自定义播放页按钮", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                        FluentText(
+                            text = "全排版与控件样式通用 · 右上角 ${state.topRightActions.size} 个 · 主控两侧 2 个 · 底部 ${state.bottomActions.size} 个",
+                            style = FluentTheme.typography.caption,
+                            color = colors.textSecondary,
+                        )
+                    }
+                    FluentIcon(
+                        imageVector = FluentIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textSecondary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+                FluentDivider()
+                SwitchSettingRow(
+                    title = "保存上一次的播放进度",
+                    subtitle = "退出或切后台时保存队列、倍速与播放位置，下次启动自动恢复",
+                    checked = state.rememberPlaybackProgress,
+                    onCheckedChange = { viewModel.setRememberPlaybackProgress(it) },
+                )
+            }
+        }
+
+        FluentCard(modifier = Modifier.fillMaxWidth()) {
+            PlayerBackgroundSettingsBlock(
+                config = state.playerBackgroundConfig,
+                onUpdate = { viewModel.updatePlayerBackgroundConfig(it) },
+                onResetMode = { viewModel.resetPlayerBackgroundConfig(it) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun AudioDspSection(
+    state: PlayerUiState,
+    viewModel: PlayerViewModel,
+    onOpenViperPage: () -> Unit,
+) {
+    val colors = FluentTheme.colors
+    val motionProfile = LocalMotionCurvePreset.current.profile()
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        FluentCard(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FluentText("音频输出管线", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                        FluentBadge(
+                            text = state.audioOutputPipeline.label,
+                            containerColor = colors.accentContainer,
+                            contentColor = colors.accent,
+                        )
+                    }
+                    val audioPipelines = AudioOutputPipeline.entries
+                    FluentPivotTabs(
+                        tabs = audioPipelines.map { it.label },
+                        selectedIndex = audioPipelines.indexOf(state.audioOutputPipeline).coerceAtLeast(0),
+                        onSelect = { viewModel.setAudioOutputPipeline(audioPipelines[it]) },
+                    )
+                    FluentText(
+                        text = state.activeAudioPipelineStatus.ifBlank { state.audioOutputPipeline.desc },
+                        style = FluentTheme.typography.badge,
+                        color = colors.textSecondary,
+                    )
+                }
+                AnimatedVisibility(
+                    visible = state.audioOutputPipeline == AudioOutputPipeline.AAUDIO,
+                    enter = expandVertically(tween(motionProfile.enterDurationMs, easing = motionProfile.enterSpatial)) +
+                        fadeIn(tween(motionProfile.enterDurationMs, easing = motionProfile.enterOpacity)),
+                    exit = shrinkVertically(tween(motionProfile.exitDurationMs, easing = motionProfile.exit)) +
+                        fadeOut(tween(motionProfile.exitDurationMs, easing = motionProfile.exit)),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        FluentDivider()
+                        SwitchSettingRow(
+                            title = "AAudio 独占模式",
+                            subtitle = "请求硬件直通低延迟独占音频流（设备不支持时自动回退共享模式）",
+                            checked = state.aaudioExclusiveMode,
+                            onCheckedChange = { viewModel.setAaudioExclusiveMode(it) },
+                        )
+                    }
+                }
+                FluentDivider()
+                SwitchSettingRow(
+                    title = "无缝播放（Gapless）",
+                    subtitle = "在原生音频管线复用环形缓冲消除切歌静音间隙（默认关闭）",
+                    checked = state.gaplessEnabled,
+                    onCheckedChange = { viewModel.setGaplessEnabled(it) },
+                )
+                FluentDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val cfOptions = listOf(0 to "关", 1000 to "1s", 2000 to "2s", 3000 to "3s", 5000 to "5s", 8000 to "8s")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FluentText("交叉淡化时长", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                        FluentText(
+                            text = if (state.crossfadeDurationMs <= 0) "已关闭" else "${state.crossfadeDurationMs / 1000}s 等功率",
+                            style = FluentTheme.typography.badge,
+                            color = colors.accent,
+                        )
+                    }
+                    FluentPivotTabs(
+                        tabs = cfOptions.map { it.second },
+                        selectedIndex = cfOptions.indexOfFirst { it.first == state.crossfadeDurationMs }.coerceAtLeast(0),
+                        onSelect = { viewModel.setCrossfadeDurationMs(cfOptions[it].first) },
+                    )
+                }
+            }
+        }
+        FluentCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenViperPage),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                FluentIcon(
+                    imageVector = FluentIcons.Equalizer,
+                    contentDescription = null,
+                    tint = if (state.viperConfig.masterEnabled) colors.accent else colors.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    FluentText("ViPER4Android 调音", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                    FluentText(
+                        text = "独立页面 · 10 段均衡器、脉冲反馈、动态低音与空间混响",
+                        style = FluentTheme.typography.caption,
+                        color = colors.textSecondary,
+                    )
+                }
+                FluentBadge(
+                    text = if (state.viperConfig.masterEnabled) "已开启" else "点击进入",
+                    containerColor = if (state.viperConfig.masterEnabled) colors.accentContainer else colors.controlFill,
+                    contentColor = if (state.viperConfig.masterEnabled) colors.accent else colors.textSecondary,
+                )
+                FluentIcon(
+                    imageVector = FluentIcons.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
     }
@@ -1550,101 +1745,8 @@ private fun PlaybackStorageSection(
     val colors = FluentTheme.colors
     val usage = state.storageUsage
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val motionProfile = LocalMotionCurvePreset.current.profile()
         FluentCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FluentText("音频输出管线", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                        FluentBadge(
-                            text = state.audioOutputPipeline.label,
-                            containerColor = colors.accentContainer,
-                            contentColor = colors.accent,
-                        )
-                    }
-                    val audioPipelines = AudioOutputPipeline.entries
-                    FluentPivotTabs(
-                        tabs = audioPipelines.map { it.label },
-                        selectedIndex = audioPipelines.indexOf(state.audioOutputPipeline).coerceAtLeast(0),
-                        onSelect = { viewModel.setAudioOutputPipeline(audioPipelines[it]) },
-                    )
-                    FluentText(
-                        text = state.activeAudioPipelineStatus.ifBlank { state.audioOutputPipeline.desc },
-                        style = FluentTheme.typography.badge,
-                        color = colors.textSecondary,
-                    )
-                }
-                AnimatedVisibility(
-                    visible = state.audioOutputPipeline == AudioOutputPipeline.AAUDIO,
-                    enter = expandVertically(tween(motionProfile.enterDurationMs, easing = motionProfile.enterSpatial)) +
-                        fadeIn(tween(motionProfile.enterDurationMs, easing = motionProfile.enterOpacity)),
-                    exit = shrinkVertically(tween(motionProfile.exitDurationMs, easing = motionProfile.exit)) +
-                        fadeOut(tween(motionProfile.exitDurationMs, easing = motionProfile.exit)),
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        FluentDivider()
-                        SwitchSettingRow(
-                            title = "AAudio 独占模式",
-                            subtitle = "请求硬件直通低延迟独占音频流（设备不支持时自动回退共享模式）",
-                            checked = state.aaudioExclusiveMode,
-                            onCheckedChange = { viewModel.setAaudioExclusiveMode(it) },
-                        )
-                    }
-                }
-                FluentDivider()
-                SwitchSettingRow(
-                    title = "无缝播放（Gapless）",
-                    subtitle = "在原生音频管线复用环形缓冲消除切歌静音间隙（默认关闭）",
-                    checked = state.gaplessEnabled,
-                    onCheckedChange = { viewModel.setGaplessEnabled(it) },
-                )
-                FluentDivider()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val cfOptions = listOf(0 to "关", 1000 to "1s", 2000 to "2s", 3000 to "3s", 5000 to "5s", 8000 to "8s")
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FluentText("交叉淡化时长", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                        FluentText(
-                            text = if (state.crossfadeDurationMs <= 0) "已关闭" else "${state.crossfadeDurationMs / 1000}s 等功率",
-                            style = FluentTheme.typography.badge,
-                            color = colors.accent,
-                        )
-                    }
-                    FluentPivotTabs(
-                        tabs = cfOptions.map { it.second },
-                        selectedIndex = cfOptions.indexOfFirst { it.first == state.crossfadeDurationMs }.coerceAtLeast(0),
-                        onSelect = { viewModel.setCrossfadeDurationMs(cfOptions[it].first) },
-                    )
-                }
-            }
-        }
-
-        FluentCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                SwitchSettingRow(
-                    title = "保存上一次的播放进度",
-                    subtitle = "退出或切后台时保存队列、倍速与播放位置，下次启动自动恢复",
-                    checked = state.rememberPlaybackProgress,
-                    onCheckedChange = { viewModel.setRememberPlaybackProgress(it) },
-                )
-                FluentDivider()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1875,9 +1977,9 @@ private fun PlaybackStorageSection(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        FluentText("脚本音源插件", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                        FluentText("脚本与 MyGo Music 插件", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
                         FluentText(
-                            text = "兼容 LX 自定义音源与 MusicFree CommonJS（QuickJS 隔离进程 + SHA-256 校验）",
+                            text = "兼容 egoist/mygo-music (.zip/GitHub)、LX 自定义音源与 MusicFree CommonJS（QuickJS 隔离进程）",
                             style = FluentTheme.typography.caption,
                             color = colors.textSecondary,
                         )
@@ -1886,7 +1988,31 @@ private fun PlaybackStorageSection(
                         onClick = onImportScriptSource,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     ) {
-                        FluentText("导入脚本", style = FluentTheme.typography.caption, color = colors.textPrimary, maxLines = 1, softWrap = false)
+                        FluentText("导入 JS/ZIP", style = FluentTheme.typography.caption, color = colors.textPrimary, maxLines = 1, softWrap = false)
+                    }
+                }
+                var mygoRepoInput by remember { mutableStateOf("") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FluentTextField(
+                        value = mygoRepoInput,
+                        onValueChange = { mygoRepoInput = it },
+                        placeholder = "owner/repo 或 mygo-music://install-plugin?repo=...",
+                        modifier = Modifier.weight(1f),
+                    )
+                    FluentAccentButton(
+                        onClick = {
+                            if (mygoRepoInput.isNotBlank()) {
+                                viewModel.installMyGoPluginFromRepo(mygoRepoInput)
+                                mygoRepoInput = ""
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                    ) {
+                        FluentText("安装", style = FluentTheme.typography.caption, color = colors.onAccent, maxLines = 1)
                     }
                 }
                 if (state.scriptSources.isEmpty()) {
@@ -2001,6 +2127,13 @@ private fun NeteaseSection(
                 subtitle = "网易云走匿名通道、不写缓存与进度、禁止后台预览",
                 checked = state.incognitoMode,
                 onCheckedChange = { viewModel.setIncognitoMode(it) },
+            )
+            FluentDivider()
+            SwitchSettingRow(
+                title = "置顶本地收藏替换为账号收藏",
+                subtitle = "登录后将「我的歌单」顶部本地收藏替换为「我喜欢的音乐」，并自动隐藏列表重复项",
+                checked = state.replacePinnedFavoritesWithAccount,
+                onCheckedChange = { viewModel.setReplacePinnedFavoritesWithAccount(it) },
             )
             FluentDivider()
             SwitchSettingRow(
@@ -2172,7 +2305,7 @@ private fun AboutSection(
                             UpdateStatus.DOWNLOADING -> "正在下载更新 ${(update.downloadProgress * 100f).toInt()}%"
                             UpdateStatus.READY_TO_INSTALL -> "安装包已下载完成，等待安装"
                             UpdateStatus.ERROR -> update.errorMessage ?: "检查更新失败"
-                            UpdateStatus.IDLE -> "更新源：${update.githubRepo}"
+                            UpdateStatus.IDLE -> "渠道：${update.updateChannel.label} · 更新源：${update.githubRepo}"
                         }
                         FluentText(
                             text = statusText,
@@ -2232,6 +2365,26 @@ private fun AboutSection(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    FluentText("更新渠道", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                    val channels = UpdateChannel.entries
+                    FluentPivotTabs(
+                        tabs = channels.map { it.label },
+                        selectedIndex = channels.indexOf(update.updateChannel).coerceAtLeast(0),
+                        onSelect = { viewModel.setUpdateChannel(channels[it]) },
+                    )
+                    FluentText(
+                        text = update.updateChannel.description,
+                        style = FluentTheme.typography.caption,
+                        color = colors.textSecondary,
+                    )
+                }
+                FluentDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     FluentText("下载通道", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
                     val presets = GitHubMirrorPreset.entries
                     FluentPivotTabs(
@@ -2283,7 +2436,7 @@ private fun AboutSection(
                         FluentTextField(
                             value = repoInput,
                             onValueChange = { repoInput = it },
-                            placeholder = "StoVanil/fluent-player",
+                            placeholder = "StoVanil/FluentLyric",
                             leadingIcon = FluentIcons.Info,
                             modifier = Modifier.weight(1f),
                         )

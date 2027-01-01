@@ -47,6 +47,7 @@ import io.github.zennmn.fluentplayer.core.DownloadManagerStore
 import io.github.zennmn.fluentplayer.core.DownloadStatus
 import io.github.zennmn.fluentplayer.core.DownloadedSongRecord
 import io.github.zennmn.fluentplayer.core.ListeningStatsSnapshot
+import io.github.zennmn.fluentplayer.core.TrackListenStat
 import io.github.zennmn.fluentplayer.core.ListeningStatsStore
 import io.github.zennmn.fluentplayer.core.LocalLibraryStore
 import io.github.zennmn.fluentplayer.core.PlaybackStateStore
@@ -72,6 +73,7 @@ import io.github.zennmn.fluentplayer.core.update.AppUpdateState
 import io.github.zennmn.fluentplayer.core.update.GitHubMirrorPreset
 import io.github.zennmn.fluentplayer.core.update.GitHubUpdateManager
 import io.github.zennmn.fluentplayer.core.update.InstallLaunchResult
+import io.github.zennmn.fluentplayer.core.update.UpdateChannel
 import io.github.zennmn.fluentplayer.core.update.UpdateStatus
 import io.github.zennmn.fluentplayer.core.ncm.FavoriteStorageTarget
 import io.github.zennmn.fluentplayer.core.ncm.LocalAccountStore
@@ -139,10 +141,18 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
 
+data class UndoBannerState(
+    val id: Long,
+    val message: String,
+    val onUndo: () -> Unit,
+)
+
 data class PlayerUiState(
     val localLibrary: List<TrackItem> = emptyList(),
     val queue: PlaybackQueueState = PlaybackQueueState(),
     val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val undoBanner: UndoBannerState? = null,
     val incognitoMode: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -219,6 +229,9 @@ data class PlayerUiState(
     val topRightActions: List<PlayerActionButton> = PlayerCustomActions.DefaultTopRightActions,
     val titleRightActions: List<PlayerActionButton> = PlayerCustomActions.DefaultTitleRightActions,
     val bottomActions: List<PlayerActionButton> = PlayerCustomActions.DefaultBottomActions,
+    val transportLeftAction: PlayerActionButton = PlayerCustomActions.DefaultTransportLeft,
+    val transportRightAction: PlayerActionButton = PlayerCustomActions.DefaultTransportRight,
+    val albumDetailStyleId: String = "full_bleed",
     // Netease Cloud Music (ncm-api-rs) state
     val ncmAccount: NcmAccount? = null,
     val sharedVipMode: Boolean = false,
@@ -271,6 +284,8 @@ data class PlayerUiState(
     val ncmRecommendedSongs: List<NcmSong> = emptyList(),
     val ncmDailySongs: List<NcmSong> = emptyList(),
     val ncmUserPlaylists: List<NcmPlaylist> = emptyList(),
+    val ncmRecentSongs: List<NcmSong> = emptyList(),
+    val replacePinnedFavoritesWithAccount: Boolean = false,
     val ncmSelectedPlaylist: NcmPlaylist? = null,
     val ncmPlaylistTracks: List<NcmSong> = emptyList(),
     val ncmIsLoadingFeed: Boolean = false,
@@ -406,6 +421,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             } ?: MotionCurvePreset.FLUENT_2,
             rememberPlaybackProgress = prefs.getBoolean("remember_playback_progress", true),
             coverDoubleTapFavorite = prefs.getBoolean("cover_double_tap_favorite", false),
+            replacePinnedFavoritesWithAccount = prefs.getBoolean("replace_pinned_favorites_with_account", false),
             preloadMode = PreloadMode.fromId(prefs.getString("preload_mode", PreloadMode.BALANCED.id)),
             viperConfig = viperDspStore.load(),
             lyricFontSizeOffsetSp = prefs.getFloat("lyric_font_size_offset_sp", 0f).coerceIn(-6f, 12f),
@@ -435,6 +451,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             bottomActions = PlayerCustomActions.normalizeBottomActions(
                 PlayerCustomActions.deserializeActions(prefs.getString("bottom_actions", null)),
             ),
+            transportLeftAction = PlayerActionButton.fromId(prefs.getString("pref_transport_left_action", null).orEmpty())
+                ?: PlayerCustomActions.DefaultTransportLeft,
+            transportRightAction = PlayerActionButton.fromId(prefs.getString("pref_transport_right_action", null).orEmpty())
+                ?: PlayerCustomActions.DefaultTransportRight,
+            albumDetailStyleId = prefs.getString("pref_album_detail_style", "full_bleed") ?: "full_bleed",
             listeningStats = ListeningStatsSnapshot(),
             downloadedSongs = emptyList(),
             storageUsage = StorageUsageSummary(),
@@ -466,6 +487,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         } else norm
                     }
                     ?: BuildConfig.GITHUB_REPO,
+                updateChannel = UpdateChannel.fromId(prefs.getString("update_channel", null))
+                    ?: UpdateChannel.inferFromVersionName(BuildConfig.VERSION_NAME),
                 mirrorPreset = GitHubMirrorPreset.entries.firstOrNull {
                     it.id == prefs.getString("update_mirror_preset", GitHubMirrorPreset.DIRECT.id)
                 } ?: GitHubMirrorPreset.DIRECT,
@@ -505,16 +528,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
+                Player.STATE_BUFFERING -> {
+                    _uiState.update { it.copy(isBuffering = player.playWhenReady) }
+                }
                 Player.STATE_READY -> {
                     val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
-                    if (dur > 0L) {
-                        _uiState.update { state ->
-                            val current = state.queue.currentTrack
-                            val updatedQueue = if (current != null && current.metadata.durationMs <= 0L) {
-                                state.queue.updateMetadata(current.id, current.metadata.copy(durationMs = dur))
-                            } else state.queue
-                            state.copy(durationMs = dur, queue = updatedQueue)
-                        }
+                    _uiState.update { state ->
+                        val current = state.queue.currentTrack
+                        val updatedQueue = if (dur > 0L && current != null && current.metadata.durationMs <= 0L) {
+                            state.queue.updateMetadata(current.id, current.metadata.copy(durationMs = dur))
+                        } else state.queue
+                        state.copy(
+                            isBuffering = false,
+                            durationMs = if (dur > 0L) dur else state.durationMs,
+                            queue = updatedQueue,
+                        )
                     }
                     confirmPendingSeekIfAny()
                     val restorePos = pendingRestorePositionMs
@@ -522,13 +550,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         pendingRestorePositionMs = null
                         val clamped = if (dur > 0L) restorePos.coerceAtMost((dur - 1_000L).coerceAtLeast(0L)) else restorePos
                         player.seekTo(clamped)
+                        emitProgress(clamped, if (dur > 0L) dur else _playbackProgress.value.durationMs)
                         _uiState.update { it.copy(positionMs = clamped) }
                         lyricsView?.syncPlayback(clamped, player.isPlaying, discontinuity = true)
                     }
                     scheduleNextTrackPrefetch(dur = dur)
                 }
-                Player.STATE_ENDED -> {
-                    // Handled centrally by PlaybackSessionHost.onTrackEnded so it runs even when Activity is destroyed.
+                Player.STATE_ENDED, Player.STATE_IDLE -> {
+                    _uiState.update { it.copy(isBuffering = false) }
                 }
                 else -> Unit
             }
@@ -566,7 +595,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 playCurrentTrack(autoPlay = true, fromAutoAdvance = true)
                 return
             }
-            _uiState.update { it.copy(isPlaying = false) }
+            _uiState.update { it.copy(isPlaying = false, isBuffering = false) }
             CrashLogStore.recordError("ExoPlayer", "onPlayerError: ${error.errorCodeName} track=${current?.displayTitle.orEmpty()}", error)
             lyricsView?.syncPlayback(player.currentPosition.coerceAtLeast(0L), false)
             showToast("播放失败：${error.errorCodeName}")
@@ -1142,13 +1171,61 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         playCurrentTrack(autoPlay = autoPlay)
     }
 
+    private var undoDismissJob: Job? = null
+
+    fun dismissUndoBanner() {
+        undoDismissJob?.cancel()
+        undoDismissJob = null
+        _uiState.update { it.copy(undoBanner = null) }
+    }
+
+    fun triggerUndoBanner() {
+        val banner = _uiState.value.undoBanner ?: return
+        dismissUndoBanner()
+        banner.onUndo()
+    }
+
+    private fun showUndoBanner(message: String, onUndo: () -> Unit) {
+        val id = System.nanoTime()
+        _uiState.update { it.copy(undoBanner = UndoBannerState(id = id, message = message, onUndo = onUndo)) }
+        undoDismissJob?.cancel()
+        undoDismissJob = viewModelScope.launch {
+            delay(4_000L)
+            if (_uiState.value.undoBanner?.id == id) {
+                _uiState.update { it.copy(undoBanner = null) }
+            }
+        }
+    }
+
     fun removeLocalTrack(trackId: String) {
+        val prevLib = _uiState.value.localLibrary
+        val removedIdx = prevLib.indexOfFirst { it.id == trackId }
+        val removedTrack = prevLib.getOrNull(removedIdx)
+        val prevQueue = _uiState.value.queue
+        val wasInQueueIdx = prevQueue.items.indexOfFirst { it.id == trackId }
+        val wasInQueue = wasInQueueIdx >= 0
+
         _uiState.update { state ->
             state.copy(localLibrary = state.localLibrary.filterNot { it.id == trackId })
         }
         persistLocalLibraryNow()
-        if (_uiState.value.queue.items.any { it.id == trackId }) {
-            removeTrack(trackId)
+        if (wasInQueue) {
+            removeTrackInternal(trackId, emitUndo = false)
+        }
+        if (removedTrack != null) {
+            showUndoBanner("已移除「${removedTrack.displayTitle}」") {
+                _uiState.update { state ->
+                    val list = state.localLibrary.toMutableList()
+                    if (list.none { it.id == removedTrack.id }) {
+                        list.add(removedIdx.coerceIn(0, list.size), removedTrack)
+                    }
+                    state.copy(localLibrary = list)
+                }
+                persistLocalLibraryNow()
+                if (wasInQueue) {
+                    restoreRemovedQueueTrack(removedTrack, wasInQueueIdx)
+                }
+            }
         }
     }
 
@@ -1166,9 +1243,30 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         playCurrentTrack(autoPlay = autoPlay)
     }
 
-    fun removeTrack(trackId: String) {
-        val prevTrackId = _uiState.value.queue.currentTrack?.id
-        val nextQueue = _uiState.value.queue.removeTrack(trackId)
+    private fun restoreRemovedQueueTrack(track: TrackItem, index: Int) {
+        _uiState.update { state ->
+            val items = state.queue.items.toMutableList()
+            if (items.any { it.id == track.id }) return@update state
+            val insertAt = index.coerceIn(0, items.size)
+            items.add(insertAt, track)
+            val newCur = when {
+                state.queue.currentIndex < 0 -> insertAt
+                insertAt <= state.queue.currentIndex -> state.queue.currentIndex + 1
+                else -> state.queue.currentIndex
+            }
+            state.copy(queue = state.queue.copy(items = items, currentIndex = newCur))
+        }
+        syncHostSnapshot()
+    }
+
+    fun removeTrack(trackId: String) = removeTrackInternal(trackId, emitUndo = true)
+
+    private fun removeTrackInternal(trackId: String, emitUndo: Boolean) {
+        val prevQueue = _uiState.value.queue
+        val removedIdx = prevQueue.items.indexOfFirst { it.id == trackId }
+        val removedTrack = prevQueue.items.getOrNull(removedIdx)
+        val prevTrackId = prevQueue.currentTrack?.id
+        val nextQueue = prevQueue.removeTrack(trackId)
         _uiState.update { it.copy(queue = nextQueue) }
         if (nextQueue.currentTrack == null) {
             player.stop()
@@ -1179,6 +1277,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isPlaying = false,
+                    isBuffering = false,
                     positionMs = 0L,
                     durationMs = 0L,
                     preparedLyric = null,
@@ -1191,6 +1290,11 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         } else if (prevTrackId == trackId) {
             playCurrentTrack(autoPlay = _uiState.value.isPlaying)
+        }
+        if (emitUndo && removedTrack != null) {
+            showUndoBanner("已从队列移出「${removedTrack.displayTitle}」") {
+                restoreRemovedQueueTrack(removedTrack, removedIdx)
+            }
         }
     }
 
@@ -1889,14 +1993,44 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val top = PlayerCustomActions.DefaultTopRightActions
         val titleRight = PlayerCustomActions.DefaultTitleRightActions
         val bottom = PlayerCustomActions.DefaultBottomActions
+        val tLeft = PlayerCustomActions.DefaultTransportLeft
+        val tRight = PlayerCustomActions.DefaultTransportRight
         prefs.edit()
             .putString("top_right_actions", PlayerCustomActions.serializeActions(top))
             .putString("title_right_actions", PlayerCustomActions.serializeActions(titleRight))
             .putString("bottom_actions", PlayerCustomActions.serializeActions(bottom))
+            .putString("pref_transport_left_action", tLeft.id)
+            .putString("pref_transport_right_action", tRight.id)
             .apply()
-        _uiState.update { it.copy(topRightActions = top, titleRightActions = titleRight, bottomActions = bottom) }
+        _uiState.update {
+            it.copy(
+                topRightActions = top,
+                titleRightActions = titleRight,
+                bottomActions = bottom,
+                transportLeftAction = tLeft,
+                transportRightAction = tRight,
+            )
+        }
         showToast("已恢复默认按钮布局")
     }
+
+    fun setTransportLeftAction(action: PlayerActionButton) {
+        prefs.edit().putString("pref_transport_left_action", action.id).apply()
+        _uiState.update { it.copy(transportLeftAction = action) }
+    }
+
+    fun setTransportRightAction(action: PlayerActionButton) {
+        prefs.edit().putString("pref_transport_right_action", action.id).apply()
+        _uiState.update { it.copy(transportRightAction = action) }
+    }
+
+    fun setAlbumDetailStyleId(styleId: String) {
+        prefs.edit().putString("pref_album_detail_style", styleId).apply()
+        _uiState.update { it.copy(albumDetailStyleId = styleId) }
+    }
+
+    fun getTrackListenStat(song: NcmSong): TrackListenStat? =
+        listeningStatsStore.getTrackStat(song.id)
 
     fun toggleTitleRightAction(action: PlayerActionButton) {
         val current = _uiState.value.titleRightActions
@@ -2288,6 +2422,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     positionMs = 0L,
                     durationMs = track.metadata.durationMs,
                     isPlaying = autoPlay,
+                    isBuffering = autoPlay,
                     lyricSourceLabel = "正在加载网易云音频...",
                 )
             }
@@ -2602,6 +2737,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshNcmSession() {
         ncmFeedJob?.cancel()
         ncmFeedJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            // Hydrate immediately from persistent list cache for zero-flash display
+            val cachedFeed = withContext(Dispatchers.IO) {
+                io.github.zennmn.fluentplayer.core.ncm.NcmListCacheStore.loadFeed(ctx)
+            }
+            if (cachedFeed != null && _uiState.value.ncmPersonalizedPlaylists.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        ncmPersonalizedPlaylists = cachedFeed.personalizedPlaylists,
+                        ncmToplists = cachedFeed.toplists,
+                        ncmRecommendedSongs = cachedFeed.recommendedSongs,
+                        ncmDailySongs = cachedFeed.dailySongs,
+                    )
+                }
+            }
             _uiState.update { it.copy(ncmIsLoadingFeed = true, ncmError = null) }
             val account = if (ncmClient.hasLoginCookie()) {
                 runCatchingCancellable { ncmClient.getLoginStatus() }.getOrNull()
@@ -2612,6 +2762,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val vipAccount = if (ncmClient.hasVipCookie()) {
                 runCatchingCancellable { ncmClient.getLoginStatusForCookie(ncmClient.getVipCookieForStatusCheck()) }.getOrNull()
             } else null
+            if (account != null && _uiState.value.ncmUserPlaylists.isEmpty()) {
+                val cachedPl = withContext(Dispatchers.IO) {
+                    io.github.zennmn.fluentplayer.core.ncm.NcmListCacheStore.loadUserPlaylists(ctx, account.uid)
+                }
+                if (cachedPl.isNotEmpty()) {
+                    _uiState.update { it.copy(ncmAccount = account, ncmUserPlaylists = cachedPl) }
+                }
+            }
             val personalized = runCatchingCancellable { ncmClient.getPersonalizedPlaylists(18) }.getOrDefault(emptyList())
             val toplists = runCatchingCancellable { ncmClient.getToplists() }.getOrDefault(emptyList())
             val recSongs = runCatchingCancellable { ncmClient.getPersonalizedNewSongs(18) }.getOrDefault(emptyList())
@@ -2624,16 +2782,89 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             val likedIds = if (account != null && !_uiState.value.incognitoMode) {
                 runCatchingCancellable { ncmClient.getLikeList(account.uid) }.getOrDefault(emptySet())
             } else emptySet()
+            val recentSongs = if (account != null && !_uiState.value.incognitoMode) {
+                ncmClient.getRecentSongs(100).getOrDefault(emptyList())
+            } else emptyList()
+            withContext(Dispatchers.IO) {
+                if (personalized.isNotEmpty() || toplists.isNotEmpty() || recSongs.isNotEmpty()) {
+                    io.github.zennmn.fluentplayer.core.ncm.NcmListCacheStore.saveFeed(
+                        ctx,
+                        personalizedPlaylists = personalized.ifEmpty { cachedFeed?.personalizedPlaylists.orEmpty() },
+                        toplists = toplists.ifEmpty { cachedFeed?.toplists.orEmpty() },
+                        recommendedSongs = recSongs.ifEmpty { cachedFeed?.recommendedSongs.orEmpty() },
+                        dailySongs = daily.ifEmpty { cachedFeed?.dailySongs.orEmpty() },
+                    )
+                }
+                if (account != null && userPlaylists.isNotEmpty()) {
+                    io.github.zennmn.fluentplayer.core.ncm.NcmListCacheStore.saveUserPlaylists(ctx, account.uid, userPlaylists)
+                }
+            }
             _uiState.update {
                 it.copy(
                     ncmAccount = account,
                     ncmVipAccount = vipAccount,
-                    ncmPersonalizedPlaylists = personalized,
-                    ncmToplists = toplists,
-                    ncmRecommendedSongs = recSongs,
-                    ncmDailySongs = daily,
-                    ncmUserPlaylists = userPlaylists,
+                    ncmPersonalizedPlaylists = personalized.ifEmpty { it.ncmPersonalizedPlaylists },
+                    ncmToplists = toplists.ifEmpty { it.ncmToplists },
+                    ncmRecommendedSongs = recSongs.ifEmpty { it.ncmRecommendedSongs },
+                    ncmDailySongs = daily.ifEmpty { it.ncmDailySongs },
+                    ncmUserPlaylists = userPlaylists.ifEmpty { it.ncmUserPlaylists },
                     accountLikedSongIds = likedIds,
+                    ncmRecentSongs = recentSongs,
+                    ncmIsLoadingFeed = false,
+                )
+            }
+        }
+    }
+
+    fun openHotSongsChart() {
+        val hot = _uiState.value.ncmToplists.firstOrNull { it.name.contains("热歌") }
+            ?: _uiState.value.ncmToplists.firstOrNull()
+            ?: NcmPlaylist(id = 3778678L, name = "云音乐热歌榜", coverUrl = "", trackCount = 200, creatorName = "网易云音乐")
+        openNcmPlaylist(hot)
+    }
+
+    fun openRadarPlaylist() {
+        val radar = _uiState.value.ncmPersonalizedPlaylists.firstOrNull { it.name.contains("雷达") }
+            ?: _uiState.value.ncmPersonalizedPlaylists.firstOrNull()
+        if (radar != null) {
+            openNcmPlaylist(radar)
+        } else {
+            showToast("暂无可用雷达歌单，请先刷新推荐")
+        }
+    }
+
+    fun openSimilarSongsPlaylist() {
+        val seedId = _uiState.value.queue.currentTrack?.ncmSongId
+            ?: _uiState.value.ncmRecentSongs.firstOrNull()?.id
+            ?: _uiState.value.localFavorites.firstOrNull()?.id
+            ?: _uiState.value.ncmDailySongs.firstOrNull()?.id
+            ?: _uiState.value.ncmRecommendedSongs.firstOrNull()?.id
+            ?: 0L
+        val simiPl = NcmPlaylist(
+            id = -4L,
+            name = "相似歌曲",
+            coverUrl = _uiState.value.queue.currentTrack?.artworkUrl.orEmpty(),
+            trackCount = 0,
+            creatorName = "根据当前旋律智能推荐",
+        )
+        _uiState.update {
+            it.copy(
+                ncmSelectedPlaylist = simiPl,
+                ncmPlaylistTracks = emptyList(),
+                ncmIsLoadingFeed = true,
+                ncmError = null,
+            )
+        }
+        viewModelScope.launch {
+            val songs = if (seedId > 0L) {
+                ncmClient.getSimilarSongs(seedId).getOrDefault(emptyList())
+            } else emptyList()
+            val resolved = songs.ifEmpty { _uiState.value.ncmRecommendedSongs }
+            _uiState.update {
+                if (it.ncmSelectedPlaylist?.id != -4L) it
+                else it.copy(
+                    ncmSelectedPlaylist = simiPl.copy(trackCount = resolved.size, coverUrl = resolved.firstOrNull()?.artworkUrl ?: simiPl.coverUrl),
+                    ncmPlaylistTracks = resolved,
                     ncmIsLoadingFeed = false,
                 )
             }
@@ -3204,10 +3435,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         ncmFeedJob?.cancel()
         ncmFeedJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val cachedTracks = withContext(Dispatchers.IO) {
+                io.github.zennmn.fluentplayer.core.ncm.NcmListCacheStore.loadPlaylistTracks(ctx, playlist.id)
+            }
             _uiState.update {
                 it.copy(
-                    ncmSelectedPlaylist = playlist,
-                    ncmPlaylistTracks = emptyList(),
+                    ncmSelectedPlaylist = playlist.copy(trackCount = maxOf(playlist.trackCount, cachedTracks.size)),
+                    ncmPlaylistTracks = cachedTracks,
                     ncmIsLoadingFeed = true,
                     ncmError = null,
                 )
@@ -3235,6 +3470,9 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             result.onSuccess { tracks ->
+                withContext(Dispatchers.IO) {
+                    io.github.zennmn.fluentplayer.core.ncm.NcmListCacheStore.savePlaylistTracks(ctx, playlist.id, tracks)
+                }
                 _uiState.update { st ->
                     val updatedSt = if (st.ncmSelectedPlaylist?.id != playlist.id) st
                     else st.copy(
@@ -3252,7 +3490,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         ncmIsLoadingFeed = false,
-                        ncmError = "加载歌单失败：${err.message ?: "网络异常"}",
+                        ncmError = if (cachedTracks.isNotEmpty()) null else "加载歌单失败：${err.message ?: "网络异常"}",
                     )
                 }
             }
@@ -3289,6 +3527,80 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 ncmIsLoadingFeed = false,
                 ncmError = null,
             )
+        }
+    }
+
+    fun setReplacePinnedFavoritesWithAccount(enabled: Boolean) {
+        prefs.edit().putBoolean("replace_pinned_favorites_with_account", enabled).apply()
+        _uiState.update { it.copy(replacePinnedFavoritesWithAccount = enabled) }
+    }
+
+    fun refreshNcmRecentSongs() {
+        val st = _uiState.value
+        if (st.ncmAccount == null || st.incognitoMode) return
+        viewModelScope.launch {
+            val res = ncmClient.getRecentSongs(100)
+            res.onSuccess { list ->
+                _uiState.update { it.copy(ncmRecentSongs = list) }
+            }
+        }
+    }
+
+    fun openRecentPlayedPlaylist() {
+        val st = _uiState.value
+        if (st.ncmAccount != null && !st.incognitoMode) {
+            val cached = st.ncmRecentSongs
+            if (cached.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        ncmSelectedPlaylist = NcmPlaylist(
+                            id = LocalAccountStore.LOCAL_HISTORY_PLAYLIST_ID,
+                            name = "最近播放",
+                            trackCount = cached.size,
+                            creatorName = "${st.ncmAccount.nickname} · 云端记录",
+                        ),
+                        ncmPlaylistTracks = cached,
+                        ncmIsLoadingFeed = false,
+                        ncmError = null,
+                    )
+                }
+                refreshNcmRecentSongs()
+                return
+            }
+            // Fetch live once; fall back to local history if empty or offline
+            viewModelScope.launch {
+                _uiState.update { it.copy(ncmIsLoadingFeed = true, ncmError = null) }
+                val list = ncmClient.getRecentSongs(100).getOrDefault(emptyList())
+                if (list.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            ncmRecentSongs = list,
+                            ncmSelectedPlaylist = NcmPlaylist(
+                                id = LocalAccountStore.LOCAL_HISTORY_PLAYLIST_ID,
+                                name = "最近播放",
+                                trackCount = list.size,
+                                creatorName = "${st.ncmAccount.nickname} · 云端记录",
+                            ),
+                            ncmPlaylistTracks = list,
+                            ncmIsLoadingFeed = false,
+                        )
+                    }
+                } else {
+                    openLocalHistoryPlaylist()
+                }
+            }
+            return
+        }
+        openLocalHistoryPlaylist()
+    }
+
+    fun openAccountLikedPlaylist() {
+        val st = _uiState.value
+        val liked = st.findAccountLikedPlaylist()
+        if (liked != null) {
+            openNcmPlaylist(liked)
+        } else {
+            openLocalFavoritesPlaylist()
         }
     }
 
@@ -3900,34 +4212,63 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
                 runCatching {
-                    val code = ctx.contentResolver.openInputStream(uri)
-                        ?.bufferedReader(Charsets.UTF_8)
-                        ?.use { it.readText() }
-                        ?: throw IllegalStateException("无法读取脚本文件")
-                    require(code.isNotBlank()) { "脚本内容为空" }
                     val fileName = uri.lastPathSegment.orEmpty().substringAfterLast('/').ifBlank { "custom_source.js" }
-                    val format = ScriptSourceSecurity.detectFormat(code)
-                    val domains = ScriptSourceSecurity.extractDeclaredDomains(code)
-                    ScriptSourceRecord(
-                        id = "script_${UUID.randomUUID().toString().take(8)}",
-                        name = fileName.substringBeforeLast('.').ifBlank { "脚本音源" },
-                        format = format,
-                        code = code,
-                        sha256 = ScriptSourceSecurity.computeSha256(code),
-                        allowedDomains = domains,
-                        enabled = true,
-                        priority = _uiState.value.scriptSources.size,
-                    )
+                    if (fileName.endsWith(".zip", ignoreCase = true)) {
+                        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            ?: throw IllegalStateException("无法读取插件压缩包")
+                        io.github.zennmn.fluentplayer.core.source.MyGoPluginParser.parseZipPackage(bytes).getOrThrow()
+                    } else {
+                        val rawCode = ctx.contentResolver.openInputStream(uri)
+                            ?.bufferedReader(Charsets.UTF_8)
+                            ?.use { it.readText() }
+                            ?: throw IllegalStateException("无法读取脚本文件")
+                        require(rawCode.isNotBlank()) { "脚本内容为空" }
+                        val format = ScriptSourceSecurity.detectFormat(rawCode)
+                        val code = if (format == ScriptSourceFormat.MYGO_PLUGIN) {
+                            io.github.zennmn.fluentplayer.core.source.MyGoPluginParser.transformEsmToSandboxCjs(rawCode)
+                        } else rawCode
+                        val domains = ScriptSourceSecurity.extractDeclaredDomains(rawCode)
+                        ScriptSourceRecord(
+                            id = "script_${UUID.randomUUID().toString().take(8)}",
+                            name = fileName.substringBeforeLast('.').ifBlank { "脚本音源" },
+                            format = format,
+                            code = code,
+                            sha256 = ScriptSourceSecurity.computeSha256(code),
+                            allowedDomains = domains,
+                            enabled = true,
+                            priority = _uiState.value.scriptSources.size,
+                        )
+                    }
                 }
             }
             res.onSuccess { record ->
-                val next = _uiState.value.scriptSources + record
+                val next = (_uiState.value.scriptSources.filterNot { it.id == record.id }) + record
                 scriptSourceStore.saveAll(next)
                 _uiState.update { it.copy(scriptSources = next) }
                 rebuildSourceRegistry()
-                showToast("已导入脚本音源：${record.name}（${record.format.label}）")
+                showToast("已导入插件：${record.name}（${record.format.label}）")
             }.onFailure { err ->
                 showToast("导入脚本失败：${err.message ?: "文件无效"}")
+            }
+        }
+    }
+
+    fun installMyGoPluginFromRepo(repoInput: String) {
+        viewModelScope.launch {
+            showToast("正在从 GitHub 获取 MyGo 插件…")
+            val mirror = _uiState.value.appUpdate.mirrorPreset.prefix
+            val res = io.github.zennmn.fluentplayer.core.source.MyGoPluginInstaller.installFromGitHubRepo(
+                repoInput = repoInput,
+                mirrorPrefix = mirror,
+            )
+            res.onSuccess { record ->
+                val next = (_uiState.value.scriptSources.filterNot { it.id == record.id }) + record
+                scriptSourceStore.saveAll(next)
+                _uiState.update { it.copy(scriptSources = next) }
+                rebuildSourceRegistry()
+                showToast("已安装 MyGo 插件：${record.name} v${record.version}")
+            }.onFailure { err ->
+                showToast("安装失败：${err.message ?: "网络或仓库格式错误"}")
             }
         }
     }
@@ -4535,7 +4876,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     ),
                 )
             }
-            val result = GitHubUpdateManager.fetchLatestRelease(current.githubRepo)
+            val result = GitHubUpdateManager.fetchLatestRelease(current.githubRepo, current.updateChannel)
             result.onSuccess { release ->
                 val hasNew = GitHubUpdateManager.compareSemVer(
                     remoteVersion = release.versionName,
@@ -4808,6 +5149,21 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         showToast("已恢复默认更新源 ${BuildConfig.GITHUB_REPO}")
     }
 
+    fun setUpdateChannel(channel: UpdateChannel) {
+        prefs.edit().putString("update_channel", channel.id).apply()
+        _uiState.update { st ->
+            st.copy(
+                appUpdate = st.appUpdate.copy(
+                    updateChannel = channel,
+                    status = UpdateStatus.IDLE,
+                    latestRelease = null,
+                    errorMessage = null,
+                ),
+            )
+        }
+        showToast("已切换更新渠道：${channel.label}")
+    }
+
     fun setUpdateMirrorPreset(preset: GitHubMirrorPreset) {
         prefs.edit().putString("update_mirror_preset", preset.id).apply()
         _uiState.update { st ->
@@ -4863,6 +5219,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         PlaybackSessionHost.hasQueueNavigation = { PlaybackSessionHost.syncedQueue.items.size > 1 }
         super.onCleared()
     }
+}
+
+fun PlayerUiState.findAccountLikedPlaylist(): NcmPlaylist? {
+    val account = ncmAccount ?: return null
+    val owned = ncmUserPlaylists.filter { it.creatorUid == account.uid }
+    return owned.firstOrNull { it.name.contains("喜欢的音乐") }
+        ?: ncmUserPlaylists.firstOrNull { it.name.contains("喜欢的音乐") }
+        ?: owned.firstOrNull()
 }
 
 private data class BootRestorePayload(

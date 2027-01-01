@@ -23,6 +23,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
@@ -31,7 +32,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import kotlinx.coroutines.android.awaitFrame
 import androidx.compose.foundation.Image
@@ -512,6 +515,32 @@ private fun FluentPlayerApp(
                         false
                     }
 
+                    // Hoist Artist / Album / User detail state so it renders inside the content pane BELOW MiniPlayer/docked bars
+                    val selArtist = state.ncmSelectedArtist
+                    val selAlbum = state.ncmSelectedAlbum
+                    val selUser = state.ncmSelectedUser
+                    val activeEntityDetail: ActiveEntityDetail? = when {
+                        selArtist != null -> ActiveEntityDetail.Artist(selArtist)
+                        selAlbum != null -> ActiveEntityDetail.Album(selAlbum)
+                        selUser != null -> ActiveEntityDetail.User(selUser)
+                        else -> null
+                    }
+                    val activeDetailKey = when (activeEntityDetail) {
+                        is ActiveEntityDetail.Artist -> "artist_${activeEntityDetail.data.artist.id}"
+                        is ActiveEntityDetail.Album -> "album_${activeEntityDetail.data.album.id}"
+                        is ActiveEntityDetail.User -> "user_${activeEntityDetail.data.uid}"
+                        null -> null
+                    }
+                    LaunchedEffect(activeDetailKey) {
+                        if (activeDetailKey != null && isPlayerExpanded) {
+                            openedDetailBehindPlayer = true
+                            awaitFrame()
+                            isPlayerExpanded = false
+                        } else if (activeDetailKey == null) {
+                            openedDetailBehindPlayer = false
+                        }
+                    }
+
                     when {
                         // Tablet portrait & landscape: left NavigationPane + right content + full-width Win11 desktop transport bar
                         isTabletLayout -> {
@@ -531,61 +560,77 @@ private fun FluentPlayerApp(
                                         nowPlayingTitle = currentTrack?.let { "正在播放" },
                                         onOpenNowPlaying = currentTrack?.let { { isPlayerExpanded = true } },
                                     )
-                                    FluentBlurSourceBox(
-                                        hazeState = mainHazeState,
-                                        onBlurTargetChanged = { mainBlurTarget = it },
+                                    Box(
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxSize(),
                                     ) {
-                                        MainTabContent(
-                                            selectedTab = selectedTab,
-                                            ncmSubTab = ncmSubTab,
-                                            onChangeNcmSubTab = { ncmSubTab = it },
-                                            settingsCategory = settingsCategory,
-                                            onSelectSettingsCategory = setSettingsCategory,
-                                            state = state,
-                                            viewModel = viewModel,
-                                            bottomInsetPadding = PaddingValues(0.dp),
-                                            onImportAudio = { openAudioLauncher.launch(arrayOf("audio/*")) },
-                                            onSelectTrack = { id ->
-                                                viewModel.selectLocalTrack(id, autoPlay = true)
-                                                isPlayerExpanded = true
-                                            },
-                                            onOpenTrackTags = { id ->
-                                                tagsTrackId = id
-                                                showTagsSheet = true
-                                            },
-                                            onOpenCustomizeButtons = { showCustomizeButtonsSheet = true },
-                                            onOpenNcmLogin = {
-                                                ncmLoginForVipSlot = false
-                                                showNcmLoginSheet = true
-                                            },
-                                            onOpenVipLogin = {
-                                                ncmLoginForVipSlot = true
-                                                showNcmLoginSheet = true
-                                            },
-                                            onExpandPlayer = { isPlayerExpanded = true },
-                                            onOpenAbout = { showAboutDialog = true },
-                                            onOpenStats = {
-                                                viewModel.refreshListeningStats(fetchNetease = true)
-                                                showListeningStatsSheet = true
-                                            },
-                                            onOpenDownloads = { showDownloadManageSheet = true },
-                                            onOpenSleepTimer = { showSleepTimerSheet = true },
-    onRequestDownload = { song -> downloadTargetSong = song },
-                                            onExportBackup = { exportBackupLauncher.launch("FluentLyric-backup.zip") },
-                                            onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-                                            onScanLocalLibrary = requestScanLocalLibrary,
-                                            onImportScriptSource = { importScriptLauncher.launch(arrayOf("application/javascript", "text/javascript", "text/plain", "*/*")) },
-                                            onPickHeroImage = { pickHeroImageLauncher.launch(arrayOf("image/*")) },
-                                            onOpenErrorLogSheet = { showErrorLogSheet = true },
-                                            heroBannerBitmap = when (state.heroBannerMode) {
-                                                HeroBannerMode.CUSTOM_IMAGE -> state.heroCustomBitmap
-                                                HeroBannerMode.CURRENT_ARTWORK -> state.artworkBitmap
-                                                else -> null
-                                            },
-                                            libraryViewMode = libraryViewMode,
+                                        FluentBlurSourceBox(
+                                            hazeState = mainHazeState,
+                                            onBlurTargetChanged = { mainBlurTarget = it },
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) {
+                                            MainHostWithEntityDetail(
+                                                activeEntityDetail = activeEntityDetail,
+                                                openedDetailBehindPlayer = openedDetailBehindPlayer,
+                                                selectedTab = selectedTab,
+                                                ncmSubTab = ncmSubTab,
+                                                onChangeNcmSubTab = { ncmSubTab = it },
+                                                settingsCategory = settingsCategory,
+                                                onSelectSettingsCategory = setSettingsCategory,
+                                                state = state,
+                                                viewModel = viewModel,
+                                                bottomInsetPadding = PaddingValues(0.dp),
+                                                onImportAudio = { openAudioLauncher.launch(arrayOf("audio/*")) },
+                                                onSelectTrack = { id ->
+                                                    viewModel.selectLocalTrack(id, autoPlay = true)
+                                                    isPlayerExpanded = true
+                                                },
+                                                onOpenTrackTags = { id ->
+                                                    tagsTrackId = id
+                                                    showTagsSheet = true
+                                                },
+                                                onOpenCustomizeButtons = { showCustomizeButtonsSheet = true },
+                                                onOpenNcmLogin = {
+                                                    ncmLoginForVipSlot = false
+                                                    showNcmLoginSheet = true
+                                                },
+                                                onOpenVipLogin = {
+                                                    ncmLoginForVipSlot = true
+                                                    showNcmLoginSheet = true
+                                                },
+                                                onExpandPlayer = { isPlayerExpanded = true },
+                                                onOpenAbout = { showAboutDialog = true },
+                                                onOpenStats = {
+                                                    viewModel.refreshListeningStats(fetchNetease = true)
+                                                    showListeningStatsSheet = true
+                                                },
+                                                onOpenDownloads = { showDownloadManageSheet = true },
+                                                onOpenSleepTimer = { showSleepTimerSheet = true },
+                                                onRequestDownload = { song -> downloadTargetSong = song },
+                                                onExportBackup = { exportBackupLauncher.launch("FluentLyric-backup.zip") },
+                                                onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                                                onScanLocalLibrary = requestScanLocalLibrary,
+                                                onImportScriptSource = { importScriptLauncher.launch(arrayOf("application/javascript", "text/javascript", "text/plain", "*/*")) },
+                                                onPickHeroImage = { pickHeroImageLauncher.launch(arrayOf("image/*")) },
+                                                onOpenErrorLogSheet = { showErrorLogSheet = true },
+                                                heroBannerBitmap = when (state.heroBannerMode) {
+                                                    HeroBannerMode.CUSTOM_IMAGE -> state.heroCustomBitmap
+                                                    HeroBannerMode.CURRENT_ARTWORK -> state.artworkBitmap
+                                                    else -> null
+                                                },
+                                                libraryViewMode = libraryViewMode,
+                                                onSelectNeteaseTab = { selectedTab = 1 },
+                                            )
+                                        }
+                                        UndoRemoveBannerOverlay(
+                                            banner = state.undoBanner,
+                                            visible = state.undoBanner != null && !isPlayerExpanded,
+                                            onUndo = { viewModel.triggerUndoBanner() },
+                                            onDismiss = { viewModel.dismissUndoBanner() },
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
                                         )
                                     }
                                 }
@@ -638,61 +683,77 @@ private fun FluentPlayerApp(
                                         .weight(1f)
                                         .fillMaxSize(),
                                 ) {
-                                    FluentBlurSourceBox(
-                                        hazeState = mainHazeState,
-                                        onBlurTargetChanged = { mainBlurTarget = it },
+                                    Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .weight(1f),
                                     ) {
-                                        MainTabContent(
-                                            selectedTab = selectedTab,
-                                            ncmSubTab = ncmSubTab,
-                                            onChangeNcmSubTab = { ncmSubTab = it },
-                                            settingsCategory = settingsCategory,
-                                            onSelectSettingsCategory = setSettingsCategory,
-                                            state = state,
-                                            viewModel = viewModel,
-                                            bottomInsetPadding = PaddingValues(0.dp),
-                                            onImportAudio = { openAudioLauncher.launch(arrayOf("audio/*")) },
-                                            onSelectTrack = { id ->
-                                                viewModel.selectLocalTrack(id, autoPlay = true)
-                                                isPlayerExpanded = true
-                                            },
-                                            onOpenTrackTags = { id ->
-                                                tagsTrackId = id
-                                                showTagsSheet = true
-                                            },
-                                            onOpenCustomizeButtons = { showCustomizeButtonsSheet = true },
-                                            onOpenNcmLogin = {
-                                                ncmLoginForVipSlot = false
-                                                showNcmLoginSheet = true
-                                            },
-                                            onOpenVipLogin = {
-                                                ncmLoginForVipSlot = true
-                                                showNcmLoginSheet = true
-                                            },
-                                            onExpandPlayer = { isPlayerExpanded = true },
-                                            onOpenAbout = { showAboutDialog = true },
-                                            onOpenStats = {
-                                                viewModel.refreshListeningStats(fetchNetease = true)
-                                                showListeningStatsSheet = true
-                                            },
-                                            onOpenDownloads = { showDownloadManageSheet = true },
-                                            onOpenSleepTimer = { showSleepTimerSheet = true },
-    onRequestDownload = { song -> downloadTargetSong = song },
-                                            onExportBackup = { exportBackupLauncher.launch("FluentLyric-backup.zip") },
-                                            onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
-                                            onScanLocalLibrary = requestScanLocalLibrary,
-                                            onImportScriptSource = { importScriptLauncher.launch(arrayOf("application/javascript", "text/javascript", "text/plain", "*/*")) },
-                                            onPickHeroImage = { pickHeroImageLauncher.launch(arrayOf("image/*")) },
-                                            onOpenErrorLogSheet = { showErrorLogSheet = true },
-                                            heroBannerBitmap = when (state.heroBannerMode) {
-                                                HeroBannerMode.CUSTOM_IMAGE -> state.heroCustomBitmap
-                                                HeroBannerMode.CURRENT_ARTWORK -> state.artworkBitmap
-                                                else -> null
-                                            },
-                                            libraryViewMode = libraryViewMode,
+                                        FluentBlurSourceBox(
+                                            hazeState = mainHazeState,
+                                            onBlurTargetChanged = { mainBlurTarget = it },
+                                            modifier = Modifier.fillMaxSize(),
+                                        ) {
+                                            MainHostWithEntityDetail(
+                                                activeEntityDetail = activeEntityDetail,
+                                                openedDetailBehindPlayer = openedDetailBehindPlayer,
+                                                selectedTab = selectedTab,
+                                                ncmSubTab = ncmSubTab,
+                                                onChangeNcmSubTab = { ncmSubTab = it },
+                                                settingsCategory = settingsCategory,
+                                                onSelectSettingsCategory = setSettingsCategory,
+                                                state = state,
+                                                viewModel = viewModel,
+                                                bottomInsetPadding = PaddingValues(0.dp),
+                                                onImportAudio = { openAudioLauncher.launch(arrayOf("audio/*")) },
+                                                onSelectTrack = { id ->
+                                                    viewModel.selectLocalTrack(id, autoPlay = true)
+                                                    isPlayerExpanded = true
+                                                },
+                                                onOpenTrackTags = { id ->
+                                                    tagsTrackId = id
+                                                    showTagsSheet = true
+                                                },
+                                                onOpenCustomizeButtons = { showCustomizeButtonsSheet = true },
+                                                onOpenNcmLogin = {
+                                                    ncmLoginForVipSlot = false
+                                                    showNcmLoginSheet = true
+                                                },
+                                                onOpenVipLogin = {
+                                                    ncmLoginForVipSlot = true
+                                                    showNcmLoginSheet = true
+                                                },
+                                                onExpandPlayer = { isPlayerExpanded = true },
+                                                onOpenAbout = { showAboutDialog = true },
+                                                onOpenStats = {
+                                                    viewModel.refreshListeningStats(fetchNetease = true)
+                                                    showListeningStatsSheet = true
+                                                },
+                                                onOpenDownloads = { showDownloadManageSheet = true },
+                                                onOpenSleepTimer = { showSleepTimerSheet = true },
+                                                onRequestDownload = { song -> downloadTargetSong = song },
+                                                onExportBackup = { exportBackupLauncher.launch("FluentLyric-backup.zip") },
+                                                onImportBackup = { importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                                                onScanLocalLibrary = requestScanLocalLibrary,
+                                                onImportScriptSource = { importScriptLauncher.launch(arrayOf("application/javascript", "text/javascript", "text/plain", "*/*")) },
+                                                onPickHeroImage = { pickHeroImageLauncher.launch(arrayOf("image/*")) },
+                                                onOpenErrorLogSheet = { showErrorLogSheet = true },
+                                                heroBannerBitmap = when (state.heroBannerMode) {
+                                                    HeroBannerMode.CUSTOM_IMAGE -> state.heroCustomBitmap
+                                                    HeroBannerMode.CURRENT_ARTWORK -> state.artworkBitmap
+                                                    else -> null
+                                                },
+                                                libraryViewMode = libraryViewMode,
+                                                onSelectNeteaseTab = { selectedTab = 1 },
+                                            )
+                                        }
+                                        UndoRemoveBannerOverlay(
+                                            banner = state.undoBanner,
+                                            visible = state.undoBanner != null && !isPlayerExpanded,
+                                            onUndo = { viewModel.triggerUndoBanner() },
+                                            onDismiss = { viewModel.dismissUndoBanner() },
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(horizontal = 14.dp, vertical = 10.dp),
                                         )
                                     }
                                     if (currentTrack != null) {
@@ -740,7 +801,9 @@ private fun FluentPlayerApp(
                                     onBlurTargetChanged = { mainBlurTarget = it },
                                     modifier = Modifier.fillMaxSize(),
                                 ) {
-                                    MainTabContent(
+                                    MainHostWithEntityDetail(
+                                        activeEntityDetail = activeEntityDetail,
+                                        openedDetailBehindPlayer = openedDetailBehindPlayer,
                                         selectedTab = selectedTab,
                                         ncmSubTab = ncmSubTab,
                                         onChangeNcmSubTab = { ncmSubTab = it },
@@ -785,9 +848,25 @@ private fun FluentPlayerApp(
                                         heroBannerBitmap = resolvedHeroBitmap,
                                         libraryViewMode = libraryViewMode,
                                         onOpenDrawer = { isDrawerOpen = true },
+                                        onSelectNeteaseTab = { selectedTab = 1 },
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
+
+                                UndoRemoveBannerOverlay(
+                                    banner = state.undoBanner,
+                                    visible = state.undoBanner != null && !isPlayerExpanded,
+                                    onUndo = { viewModel.triggerUndoBanner() },
+                                    onDismiss = { viewModel.dismissUndoBanner() },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .navigationBarsPadding()
+                                        .padding(
+                                            start = 12.dp,
+                                            end = 12.dp,
+                                            bottom = if (currentTrack != null) 88.dp else 18.dp,
+                                        ),
+                                )
 
                                 // Left-edge drag zone to open the global WinUI 3 sidebar drawer
                                 Box(
@@ -962,125 +1041,6 @@ private fun FluentPlayerApp(
                                 artistId = currentTrack.ncmArtistId,
                                 albumId = currentTrack.ncmAlbumId,
                             )
-                        }
-                    }
-
-                    // Full-screen Artist / Album / User Hero Detail Pages:
-                    // When opened while NowPlaying is visible, mount IMMEDIATELY behind it and smoothly collapse NowPlaying!
-                    val selArtist = state.ncmSelectedArtist
-                    val selAlbum = state.ncmSelectedAlbum
-                    val selUser = state.ncmSelectedUser
-                    val activeEntityDetail: ActiveEntityDetail? = when {
-                        selArtist != null -> ActiveEntityDetail.Artist(selArtist)
-                        selAlbum != null -> ActiveEntityDetail.Album(selAlbum)
-                        selUser != null -> ActiveEntityDetail.User(selUser)
-                        else -> null
-                    }
-                    val activeDetailKey = when (activeEntityDetail) {
-                        is ActiveEntityDetail.Artist -> "artist_${activeEntityDetail.data.artist.id}"
-                        is ActiveEntityDetail.Album -> "album_${activeEntityDetail.data.album.id}"
-                        is ActiveEntityDetail.User -> "user_${activeEntityDetail.data.uid}"
-                        null -> null
-                    }
-                    LaunchedEffect(activeDetailKey) {
-                        if (activeDetailKey != null && isPlayerExpanded) {
-                            openedDetailBehindPlayer = true
-                            awaitFrame()
-                            isPlayerExpanded = false
-                        } else if (activeDetailKey == null) {
-                            openedDetailBehindPlayer = false
-                        }
-                    }
-                    val detailMotionProfile = state.motionCurvePreset.profile()
-                    AnimatedContent(
-                        targetState = activeEntityDetail,
-                        transitionSpec = {
-                            if (openedDetailBehindPlayer && targetState != null) {
-                                EnterTransition.None togetherWith ExitTransition.None
-                            } else {
-                                androidNativeDetailTransition(opening = targetState != null)
-                            }
-                        },
-                        contentKey = { detail ->
-                            when (detail) {
-                                is ActiveEntityDetail.Artist -> "artist_${detail.data.artist.id}"
-                                is ActiveEntityDetail.Album -> "album_${detail.data.album.id}"
-                                is ActiveEntityDetail.User -> "user_${detail.data.uid}"
-                                null -> "none"
-                            }
-                        },
-                        label = "entityDetailDrill",
-                    ) { detail ->
-                        when (detail) {
-                            is ActiveEntityDetail.Artist -> {
-                                val activeDetailArtist = detail.data
-                                ArtistDetailScreen(
-                                    detail = activeDetailArtist,
-                                    favoriteIds = state.activeFavoriteSongIds,
-                                    cardRevealOrigin = state.cardRevealOrigin,
-                                    colorSchemeModeIndex = state.colorSchemeModeIndex,
-                                    onBack = { viewModel.closeNcmArtist() },
-                                    onToggleFollow = { viewModel.toggleFollowArtist(activeDetailArtist.artist.id) },
-                                    onPlaySongs = { songs, idx ->
-                                        viewModel.playNcmSongList(songs, idx)
-                                        isPlayerExpanded = true
-                                    },
-                                    onPlayNext = { viewModel.playNcmSongNext(it) },
-                                    onToggleFavorite = { viewModel.toggleLocalFavorite(it) },
-                                    onOpenAlbum = { viewModel.openNcmAlbum(it.id) },
-                                    onOpenComments = { viewModel.openSongComments(it) },
-                                    onOpenWiki = { viewModel.openSongWiki(it) },
-                                    onRequestDownload = { downloadTargetSong = it },
-                                )
-                            }
-                            is ActiveEntityDetail.Album -> {
-                                val activeDetailAlbum = detail.data
-                                AlbumDetailScreen(
-                                    detail = activeDetailAlbum,
-                                    favoriteIds = state.activeFavoriteSongIds,
-                                    cardRevealOrigin = state.cardRevealOrigin,
-                                    colorSchemeModeIndex = state.colorSchemeModeIndex,
-                                    onBack = { viewModel.closeNcmAlbum() },
-                                    onToggleSubscribe = { viewModel.toggleSubscribeAlbum(activeDetailAlbum.album.id) },
-                                    onOpenArtist = { viewModel.openNcmArtist(it) },
-                                    onOpenAlbum = { viewModel.openNcmAlbum(it.id) },
-                                    onPlaySongs = { songs, idx ->
-                                        viewModel.playNcmSongList(songs, idx)
-                                        isPlayerExpanded = true
-                                    },
-                                    onPlayNext = { viewModel.playNcmSongNext(it) },
-                                    onToggleFavorite = { viewModel.toggleLocalFavorite(it) },
-                                    onOpenComments = { viewModel.openSongComments(it) },
-                                    onOpenWiki = { viewModel.openSongWiki(it) },
-                                    onRequestDownload = { downloadTargetSong = it },
-                                )
-                            }
-                            is ActiveEntityDetail.User -> {
-                                val activeDetailUser = detail.data
-                                UserDetailScreen(
-                                    detail = activeDetailUser,
-                                    favoriteIds = state.activeFavoriteSongIds,
-                                    cardRevealOrigin = state.cardRevealOrigin,
-                                    colorSchemeModeIndex = state.colorSchemeModeIndex,
-                                    onBack = { viewModel.closeNcmUser() },
-                                    onToggleFollow = { viewModel.toggleFollowUser(activeDetailUser.uid) },
-                                    onOpenPlaylist = { pl ->
-                                        viewModel.closeNcmUser()
-                                        selectedTab = 1
-                                        viewModel.openNcmPlaylist(pl)
-                                    },
-                                    onPlaySongs = { songs, idx ->
-                                        viewModel.playNcmSongList(songs, idx)
-                                        isPlayerExpanded = true
-                                    },
-                                    onPlayNext = { viewModel.playNcmSongNext(it) },
-                                    onToggleFavorite = { viewModel.toggleLocalFavorite(it) },
-                                    onOpenComments = { viewModel.openSongComments(it) },
-                                    onOpenWiki = { viewModel.openSongWiki(it) },
-                                    onRequestDownload = { downloadTargetSong = it },
-                                )
-                            }
-                            null -> Unit
                         }
                     }
 
@@ -1286,6 +1246,8 @@ private fun FluentPlayerApp(
                         topRightActions = state.topRightActions,
                         titleRightActions = state.titleRightActions,
                         bottomActions = state.bottomActions,
+                        transportLeftAction = state.transportLeftAction,
+                        transportRightAction = state.transportRightAction,
                         onDismiss = { showCustomizeButtonsSheet = false },
                         onToggleTopRight = { viewModel.toggleTopRightAction(it) },
                         onMoveTopRight = { action, delta -> viewModel.moveTopRightAction(action, delta) },
@@ -1293,6 +1255,8 @@ private fun FluentPlayerApp(
                         onMoveTitleRight = { action, delta -> viewModel.moveTitleRightAction(action, delta) },
                         onToggleBottom = { viewModel.toggleBottomAction(it) },
                         onMoveBottom = { action, delta -> viewModel.moveBottomAction(action, delta) },
+                        onSelectTransportLeft = { viewModel.setTransportLeftAction(it) },
+                        onSelectTransportRight = { viewModel.setTransportRightAction(it) },
                         onResetDefaults = { viewModel.resetCustomActions() },
                     )
 
@@ -1489,6 +1453,7 @@ private fun FluentPlayerApp(
                         wiki = state.songWiki,
                         loading = state.wikiLoading,
                         error = state.wikiError,
+                        personalStat = state.wikiTargetSong?.let { viewModel.getTrackListenStat(it) },
                         onOpenArtist = { aid ->
                             isPlayerExpanded = false
                             selectedTab = 1
@@ -1551,6 +1516,234 @@ private fun FluentPlayerApp(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MainHostWithEntityDetail(
+    activeEntityDetail: ActiveEntityDetail?,
+    openedDetailBehindPlayer: Boolean,
+    selectedTab: Int,
+    ncmSubTab: Int,
+    onChangeNcmSubTab: (Int) -> Unit,
+    settingsCategory: SettingsCategory?,
+    onSelectSettingsCategory: (SettingsCategory?) -> Unit,
+    state: PlayerUiState,
+    viewModel: PlayerViewModel,
+    bottomInsetPadding: PaddingValues,
+    onImportAudio: () -> Unit,
+    onSelectTrack: (String) -> Unit,
+    onOpenTrackTags: (String) -> Unit,
+    onOpenCustomizeButtons: () -> Unit,
+    onOpenNcmLogin: () -> Unit,
+    onOpenVipLogin: () -> Unit,
+    onExpandPlayer: () -> Unit,
+    onOpenAbout: () -> Unit,
+    onOpenStats: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
+    onOpenSleepTimer: () -> Unit = {},
+    onRequestDownload: (NcmSong) -> Unit = {},
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    onScanLocalLibrary: () -> Unit = {},
+    onImportScriptSource: () -> Unit = {},
+    onPickHeroImage: () -> Unit = {},
+    onOpenErrorLogSheet: () -> Unit = {},
+    heroBannerBitmap: android.graphics.Bitmap? = null,
+    libraryViewMode: Int = 0,
+    onOpenDrawer: (() -> Unit)? = null,
+    onSelectNeteaseTab: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    AnimatedContent(
+        targetState = activeEntityDetail,
+        transitionSpec = {
+            if (openedDetailBehindPlayer && targetState != null) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else {
+                androidNativeDetailTransition(opening = targetState != null)
+            }
+        },
+        contentKey = { detail ->
+            when (detail) {
+                is ActiveEntityDetail.Artist -> "artist_${detail.data.artist.id}"
+                is ActiveEntityDetail.Album -> "album_${detail.data.album.id}"
+                is ActiveEntityDetail.User -> "user_${detail.data.uid}"
+                null -> "main_tabs"
+            }
+        },
+        modifier = modifier,
+        label = "mainAndEntityDetailHost",
+    ) { detail ->
+        when (detail) {
+            is ActiveEntityDetail.Artist -> {
+                val activeDetailArtist = detail.data
+                ArtistDetailScreen(
+                    detail = activeDetailArtist,
+                    favoriteIds = state.activeFavoriteSongIds,
+                    cardRevealOrigin = state.cardRevealOrigin,
+                    colorSchemeModeIndex = state.colorSchemeModeIndex,
+                    bottomInsetPadding = bottomInsetPadding,
+                    onBack = { viewModel.closeNcmArtist() },
+                    onToggleFollow = { viewModel.toggleFollowArtist(activeDetailArtist.artist.id) },
+                    onPlaySongs = { songs, idx ->
+                        viewModel.playNcmSongList(songs, idx)
+                        onExpandPlayer()
+                    },
+                    onPlayNext = { viewModel.playNcmSongNext(it) },
+                    onToggleFavorite = { viewModel.toggleLocalFavorite(it) },
+                    onOpenAlbum = { viewModel.openNcmAlbum(it.id) },
+                    onOpenComments = { viewModel.openSongComments(it) },
+                    onOpenWiki = { viewModel.openSongWiki(it) },
+                    onRequestDownload = onRequestDownload,
+                )
+            }
+            is ActiveEntityDetail.Album -> {
+                val activeDetailAlbum = detail.data
+                AlbumDetailScreen(
+                    detail = activeDetailAlbum,
+                    favoriteIds = state.activeFavoriteSongIds,
+                    cardRevealOrigin = state.cardRevealOrigin,
+                    colorSchemeModeIndex = state.colorSchemeModeIndex,
+                    albumStyle = io.github.zennmn.fluentplayer.ui.screens.AlbumDetailStyle.fromId(state.albumDetailStyleId),
+                    onToggleAlbumStyle = { viewModel.setAlbumDetailStyleId(it.id) },
+                    bottomInsetPadding = bottomInsetPadding,
+                    onBack = { viewModel.closeNcmAlbum() },
+                    onToggleSubscribe = { viewModel.toggleSubscribeAlbum(activeDetailAlbum.album.id) },
+                    onOpenArtist = { viewModel.openNcmArtist(it) },
+                    onOpenAlbum = { viewModel.openNcmAlbum(it.id) },
+                    onPlaySongs = { songs, idx ->
+                        viewModel.playNcmSongList(songs, idx)
+                        onExpandPlayer()
+                    },
+                    onPlayNext = { viewModel.playNcmSongNext(it) },
+                    onToggleFavorite = { viewModel.toggleLocalFavorite(it) },
+                    onOpenComments = { viewModel.openSongComments(it) },
+                    onOpenWiki = { viewModel.openSongWiki(it) },
+                    onRequestDownload = onRequestDownload,
+                )
+            }
+            is ActiveEntityDetail.User -> {
+                val activeDetailUser = detail.data
+                UserDetailScreen(
+                    detail = activeDetailUser,
+                    favoriteIds = state.activeFavoriteSongIds,
+                    cardRevealOrigin = state.cardRevealOrigin,
+                    colorSchemeModeIndex = state.colorSchemeModeIndex,
+                    bottomInsetPadding = bottomInsetPadding,
+                    onBack = { viewModel.closeNcmUser() },
+                    onToggleFollow = { viewModel.toggleFollowUser(activeDetailUser.uid) },
+                    onOpenPlaylist = { pl ->
+                        viewModel.closeNcmUser()
+                        onSelectNeteaseTab()
+                        viewModel.openNcmPlaylist(pl)
+                    },
+                    onPlaySongs = { songs, idx ->
+                        viewModel.playNcmSongList(songs, idx)
+                        onExpandPlayer()
+                    },
+                    onPlayNext = { viewModel.playNcmSongNext(it) },
+                    onToggleFavorite = { viewModel.toggleLocalFavorite(it) },
+                    onOpenComments = { viewModel.openSongComments(it) },
+                    onOpenWiki = { viewModel.openSongWiki(it) },
+                    onRequestDownload = onRequestDownload,
+                )
+            }
+            null -> MainTabContent(
+                selectedTab = selectedTab,
+                ncmSubTab = ncmSubTab,
+                onChangeNcmSubTab = onChangeNcmSubTab,
+                settingsCategory = settingsCategory,
+                onSelectSettingsCategory = onSelectSettingsCategory,
+                state = state,
+                viewModel = viewModel,
+                bottomInsetPadding = bottomInsetPadding,
+                onImportAudio = onImportAudio,
+                onSelectTrack = onSelectTrack,
+                onOpenTrackTags = onOpenTrackTags,
+                onOpenCustomizeButtons = onOpenCustomizeButtons,
+                onOpenNcmLogin = onOpenNcmLogin,
+                onOpenVipLogin = onOpenVipLogin,
+                onExpandPlayer = onExpandPlayer,
+                onOpenAbout = onOpenAbout,
+                onOpenStats = onOpenStats,
+                onOpenDownloads = onOpenDownloads,
+                onOpenSleepTimer = onOpenSleepTimer,
+                onRequestDownload = onRequestDownload,
+                onExportBackup = onExportBackup,
+                onImportBackup = onImportBackup,
+                onScanLocalLibrary = onScanLocalLibrary,
+                onImportScriptSource = onImportScriptSource,
+                onPickHeroImage = onPickHeroImage,
+                onOpenErrorLogSheet = onOpenErrorLogSheet,
+                heroBannerBitmap = heroBannerBitmap,
+                libraryViewMode = libraryViewMode,
+                onOpenDrawer = onOpenDrawer,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun UndoRemoveBannerOverlay(
+    banner: UndoBannerState?,
+    visible: Boolean,
+    onUndo: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FluentTheme.colors
+    AnimatedVisibility(
+        visible = visible && banner != null,
+        enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+        exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 },
+        modifier = modifier,
+    ) {
+        val current = banner ?: return@AnimatedVisibility
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(FluentTheme.shapes.controlRadius))
+                .background(if (colors.isDark) Color(0xEE2C2C2C) else Color(0xF5FFFFFF))
+                .border(1.dp, colors.cardStroke, RoundedCornerShape(FluentTheme.shapes.controlRadius))
+                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FluentIcon(
+                imageVector = FluentIcons.Info,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(16.dp),
+            )
+            FluentText(
+                text = current.message,
+                style = FluentTheme.typography.body,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            FluentAccentButton(
+                onClick = onUndo,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+            ) {
+                FluentText(
+                    text = "撤销",
+                    style = FluentTheme.typography.badge,
+                    color = colors.onAccent,
+                )
+            }
+            FluentSubtleIconButton(
+                onClick = onDismiss,
+                imageVector = FluentIcons.Close,
+                contentDescription = "关闭提示",
+                tint = colors.textSecondary,
+                size = 28.dp,
+                iconSize = 14.dp,
+            )
         }
     }
 }
@@ -1824,6 +2017,7 @@ private fun FluentDesktopTransportBar(
                     ) {
                         AnimatedPlayPauseIcon(
                             isPlaying = state.isPlaying,
+                            isLoading = state.isBuffering,
                             contentDescription = if (state.isPlaying) "暂停" else "播放",
                             tint = colors.onAccent,
                             iconSize = 18.dp,
@@ -2134,6 +2328,7 @@ private fun FluentCompactLandscapeBar(
             ) {
                 AnimatedPlayPauseIcon(
                     isPlaying = state.isPlaying,
+                    isLoading = state.isBuffering,
                     contentDescription = if (state.isPlaying) "暂停" else "播放",
                     tint = colors.onAccent,
                     iconSize = 17.dp,
@@ -2376,6 +2571,7 @@ private fun FluentMiniPlayerBar(
                     ) {
                         AnimatedPlayPauseIcon(
                             isPlaying = isCenter && state.isPlaying,
+                            isLoading = isCenter && state.isBuffering,
                             contentDescription = if (state.isPlaying) "暂停" else "播放",
                             tint = colors.onAccent,
                             iconSize = 17.dp,

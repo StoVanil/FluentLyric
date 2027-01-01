@@ -35,6 +35,25 @@ object PlayerCustomActions {
 
     val DefaultTopRightActions: List<PlayerActionButton> = listOf(PlayerActionButton.MORE)
 
+    val DefaultTransportLeft: PlayerActionButton = PlayerActionButton.REPEAT_MODE
+    val DefaultTransportRight: PlayerActionButton = PlayerActionButton.SPEED
+
+    val SelectableTransportSidePool: List<PlayerActionButton> = listOf(
+        PlayerActionButton.REPEAT_MODE,
+        PlayerActionButton.SPEED,
+        PlayerActionButton.QUEUE,
+        PlayerActionButton.FAVORITE,
+        PlayerActionButton.ONLINE_LYRICS,
+        PlayerActionButton.VIPER_DSP,
+        PlayerActionButton.SLEEP_TIMER,
+        PlayerActionButton.COMMENTS,
+        PlayerActionButton.SONG_WIKI,
+        PlayerActionButton.AUDIO_TAGS,
+        PlayerActionButton.DOWNLOAD,
+        PlayerActionButton.PURE_MODE,
+        PlayerActionButton.MORE,
+    )
+
     val DefaultTitleRightActions: List<PlayerActionButton> = listOf(
         PlayerActionButton.FAVORITE,
         PlayerActionButton.COMMENTS,

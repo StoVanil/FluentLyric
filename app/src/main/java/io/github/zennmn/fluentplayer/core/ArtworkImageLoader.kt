@@ -3,7 +3,11 @@ package io.github.zennmn.fluentplayer.core
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
 import android.util.LruCache
+import android.util.Size
 import io.github.zennmn.fluentplayer.core.ncm.NcmClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -86,6 +90,53 @@ object ArtworkImageLoader {
             pruneDiskIfNeeded(dir)
         }
         bitmap
+    }
+
+    /**
+     * Asynchronously extracts and caches cover art for local audio tracks (`content://` URIs)
+     * using MediaStore thumbnail loading on API 29+ with [MediaMetadataRetriever] fallback.
+     */
+    suspend fun loadLocalTrackArtwork(context: Context, uriString: String, lowRes: Boolean): Bitmap? =
+        withContext(Dispatchers.IO) {
+            if (uriString.isBlank() || !uriString.startsWith("content://")) return@withContext null
+            val key = "local:$uriString"
+            val targetPx = if (lowRes) 128 else 320
+            val memCache = if (lowRes) lowResCache else highResCache
+            memCache.get(key)?.let { return@withContext it }
+            if (lowRes) highResCache.get(key)?.let { return@withContext it }
+
+            val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return@withContext null
+            var bmp: Bitmap? = null
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                bmp = runCatching {
+                    context.contentResolver.loadThumbnail(uri, Size(targetPx, targetPx), null)
+                }.getOrNull()
+            }
+            if (bmp == null) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    val pic = retriever.embeddedPicture
+                    if (pic != null && pic.isNotEmpty()) {
+                        bmp = decodeSampledBytes(pic, targetPx)
+                    }
+                } catch (_: Exception) {
+                    bmp = null
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }
+            if (bmp != null) {
+                memCache.put(key, bmp)
+            }
+            bmp
+        }
+
+    fun getCachedLocalArtwork(uriString: String, lowRes: Boolean): Bitmap? {
+        if (uriString.isBlank()) return null
+        val key = "local:$uriString"
+        return if (lowRes) lowResCache.get(key) ?: highResCache.get(key)
+        else highResCache.get(key) ?: lowResCache.get(key)
     }
 
     fun diskCacheBytes(context: Context): Long {

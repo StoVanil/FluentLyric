@@ -125,10 +125,24 @@ private const val APPLE_MESH_ARTWORK_FRAG = """
         return vec2(v.x * c - v.y * s, v.x * s + v.y * c);
     }
 
-    vec3 sampleArt(vec2 uv) {
+    vec3 sampleArtSingle(vec2 uv) {
         vec2 clamped = clamp(uv, vec2(0.0), vec2(1.0));
         vec2 px = clamped * max(uTexSize, vec2(1.0));
         return uArtwork.eval(px).rgb;
+    }
+
+    vec3 sampleArt(vec2 uv) {
+        vec2 o = vec2(0.055, 0.055);
+        vec3 acc = sampleArtSingle(uv) * 0.24;
+        acc += sampleArtSingle(uv + vec2(o.x, 0.0)) * 0.12;
+        acc += sampleArtSingle(uv - vec2(o.x, 0.0)) * 0.12;
+        acc += sampleArtSingle(uv + vec2(0.0, o.y)) * 0.12;
+        acc += sampleArtSingle(uv - vec2(0.0, o.y)) * 0.12;
+        acc += sampleArtSingle(uv + vec2(o.x, o.y)) * 0.07;
+        acc += sampleArtSingle(uv + vec2(-o.x, o.y)) * 0.07;
+        acc += sampleArtSingle(uv + vec2(o.x, -o.y)) * 0.07;
+        acc += sampleArtSingle(uv + vec2(-o.x, -o.y)) * 0.07;
+        return acc;
     }
 
     vec3 applySaturation(vec3 c, float sat) {
@@ -177,7 +191,7 @@ private const val APPLE_MESH_ARTWORK_FRAG = """
  */
 private fun scaleArtworkForBackdrop(source: Bitmap, renderScale: Float): Bitmap {
     val s = renderScale.coerceIn(0.18f, 1.0f)
-    val maxSide = (maxOf(source.width, source.height) * s).roundToInt().coerceIn(32, 320)
+    val maxSide = (maxOf(source.width, source.height) * s).roundToInt().coerceIn(32, 96)
     val ratio = maxSide.toFloat() / maxOf(source.width, source.height).coerceAtLeast(1)
     val targetW = (source.width * ratio).roundToInt().coerceAtLeast(16)
     val targetH = (source.height * ratio).roundToInt().coerceAtLeast(16)
@@ -477,10 +491,14 @@ private fun AppleMeshAgslCanvas(
         return
     }
     val brush = remember(shader) { ShaderBrush(shader) }
+    val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(42.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+    } else Modifier
     Box(
         modifier = modifier
             .fillMaxSize()
-            .clipToBounds(),
+            .clipToBounds()
+            .then(blurMod),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(

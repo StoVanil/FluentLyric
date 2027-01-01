@@ -82,6 +82,9 @@ fun NeteaseRecommendFeed(
     onPlaySongList: (List<NcmSong>, Int) -> Unit,
     onStartHeartbeat: () -> Unit,
     onStartPersonalFm: () -> Unit = {},
+    onOpenHotSongs: () -> Unit = {},
+    onOpenRadar: () -> Unit = {},
+    onOpenSimilarSongs: () -> Unit = {},
     onOpenStats: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     onToggleFavorite: (NcmSong) -> Unit,
@@ -110,6 +113,11 @@ fun NeteaseRecommendFeed(
     val radarCover = state.localFavorites.firstOrNull()?.artworkUrl
         ?: state.ncmRecommendedSongs.firstOrNull()?.artworkUrl
         ?: state.ncmPersonalizedPlaylists.getOrNull(1)?.coverUrl.orEmpty()
+    val hotChartCover = state.ncmToplists.firstOrNull { it.name.contains("热歌") }?.coverUrl
+        ?: state.ncmToplists.firstOrNull()?.coverUrl.orEmpty()
+    val similarCover = state.queue.currentTrack?.artworkUrl
+        ?: state.ncmRecommendedSongs.getOrNull(2)?.artworkUrl
+        ?: state.ncmDailySongs.getOrNull(1)?.artworkUrl.orEmpty()
     val fmCover = state.ncmRecommendedSongs.getOrNull(1)?.artworkUrl
         ?: state.ncmPersonalizedPlaylists.getOrNull(2)?.coverUrl.orEmpty()
 
@@ -159,8 +167,8 @@ fun NeteaseRecommendFeed(
                         RecommendPortraitHeroCard(
                             badge = todayLabel,
                             title = if (state.ncmAccount == null && state.ncmDailySongs.isEmpty()) {
-                                "登录后解锁每日推荐"
-                            } else "符合你口味的新鲜好歌",
+                                "每日推荐 · 登录解锁"
+                            } else "每日推荐",
                             icon = FluentIcons.Sparkles,
                             coverUrl = dailyCover,
                             fallbackColors = listOf(Color(0xFF3E618C), Color(0xFF1C2D42)),
@@ -183,10 +191,21 @@ fun NeteaseRecommendFeed(
                             },
                         )
                     }
-                    item("card-radar") {
+                    item("card-hot") {
                         RecommendPortraitHeroCard(
-                            badge = "私人雷达",
-                            title = "你爱的歌值得反复聆听",
+                            badge = "热歌榜",
+                            title = "全站实时热度飙升",
+                            icon = FluentIcons.TopList,
+                            coverUrl = hotChartCover,
+                            fallbackColors = listOf(Color(0xFFB54A3D), Color(0xFF4A1D18)),
+                            viewModel = viewModel,
+                            onClick = onOpenHotSongs,
+                        )
+                    }
+                    item("card-heartbeat") {
+                        RecommendPortraitHeroCard(
+                            badge = "心动模式",
+                            title = "从红心延展的熟悉旋律",
                             icon = FluentIcons.HeartFilled,
                             coverUrl = radarCover,
                             fallbackColors = listOf(Color(0xFF834A6C), Color(0xFF3D2234)),
@@ -194,15 +213,37 @@ fun NeteaseRecommendFeed(
                             onClick = onStartHeartbeat,
                         )
                     }
+                    item("card-radar") {
+                        RecommendPortraitHeroCard(
+                            badge = "雷达歌单",
+                            title = "为你定制的每日雷达",
+                            icon = FluentIcons.Album,
+                            coverUrl = radarPlaylists.firstOrNull()?.coverUrl ?: radarCover,
+                            fallbackColors = listOf(Color(0xFF4A5B8C), Color(0xFF202840)),
+                            viewModel = viewModel,
+                            onClick = onOpenRadar,
+                        )
+                    }
                     item("card-fm") {
                         RecommendPortraitHeroCard(
-                            badge = "私人 FM",
+                            badge = "漫游",
                             title = "无限随心漫游电台",
                             icon = FluentIcons.Cloud,
                             coverUrl = fmCover,
                             fallbackColors = listOf(Color(0xFF2D6A62), Color(0xFF163833)),
                             viewModel = viewModel,
                             onClick = onStartPersonalFm,
+                        )
+                    }
+                    item("card-similar") {
+                        RecommendPortraitHeroCard(
+                            badge = "相似歌曲",
+                            title = "延续此刻情绪的曲目",
+                            icon = FluentIcons.MusicNote,
+                            coverUrl = similarCover,
+                            fallbackColors = listOf(Color(0xFF6B4C8C), Color(0xFF2B1E3D)),
+                            viewModel = viewModel,
+                            onClick = onOpenSimilarSongs,
                         )
                     }
                 }

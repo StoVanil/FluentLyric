@@ -45,7 +45,8 @@ import kotlin.coroutines.resumeWithException
 
 enum class ScriptSourceFormat(val id: String, val label: String) {
     LX_CUSTOM("lx_custom", "LX 自定义音源"),
-    MUSICFREE_CJS("musicfree_cjs", "MusicFree CommonJS");
+    MUSICFREE_CJS("musicfree_cjs", "MusicFree CommonJS"),
+    MYGO_PLUGIN("mygo_plugin", "MyGo Music 插件");
 
     companion object {
         fun fromId(id: String?): ScriptSourceFormat =
@@ -62,7 +63,162 @@ data class ScriptSourceRecord(
     val allowedDomains: List<String>,
     val enabled: Boolean = true,
     val priority: Int = 100,
+    val version: String = "1.0.0",
+    val repoUrl: String = "",
+    val requestHeaders: Map<String, String> = emptyMap(),
+    val settingsSchemaJson: String = "",
+    val settingsValues: Map<String, String> = emptyMap(),
 )
+
+data class MyGoPluginManifest(
+    val id: String,
+    val name: String,
+    val version: String,
+    val main: String,
+    val playback: String,
+    val networkDomains: List<String>,
+    val requestHeaders: Map<String, String>,
+    val settingsSchemaJson: String,
+)
+
+/**
+ * Pure JVM parser & normalizer for `egoist/mygo-music` plugin packages (`plugin.json` + JS/ESM entry).
+ */
+object MyGoPluginParser {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    fun parseManifest(pluginJson: String): Result<MyGoPluginManifest> = runCatching {
+        val obj = json.parseToJsonElement(pluginJson).jsonObject
+        val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        require(id.isNotEmpty()) { "plugin.json 缺少必填字段 id" }
+        val name = (obj["name"] as? JsonPrimitive)?.contentOrNull?.trim().takeIf { !it.isNullOrEmpty() } ?: id
+        val version = (obj["version"] as? JsonPrimitive)?.contentOrNull?.trim().takeIf { !it.isNullOrEmpty() } ?: "1.0.0"
+        val main = (obj["main"] as? JsonPrimitive)?.contentOrNull?.trim().takeIf { !it.isNullOrEmpty() } ?: "index.js"
+        val playback = (obj["playback"] as? JsonPrimitive)?.contentOrNull?.trim().takeIf { !it.isNullOrEmpty() } ?: "stream"
+        val permsObj = obj["permissions"] as? JsonObject
+        val domains = (permsObj?.get("network") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()?.removePrefix("*.") }
+            ?.filter { it.isNotEmpty() && !isPrivateOrLocalHost(it) }
+            ?.distinct()
+            .orEmpty()
+        val headersObj = obj["requestHeaders"] as? JsonObject
+        val headers = headersObj?.entries?.mapNotNull { (k, v) ->
+            val str = (v as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            k.trim() to str
+        }?.toMap().orEmpty()
+        val settingsRaw = obj["settings"]?.toString().orEmpty()
+        MyGoPluginManifest(
+            id = id,
+            name = name,
+            version = version,
+            main = main.removePrefix("./"),
+            playback = playback,
+            networkDomains = domains,
+            requestHeaders = headers,
+            settingsSchemaJson = settingsRaw,
+        )
+    }
+
+    /**
+     * Supports:
+     * - `owner/repo`
+     * - `https://github.com/owner/repo`
+     * - `mygo-music://install-plugin?repo=owner/repo`
+     */
+    fun normalizeRepoInput(input: String): Pair<String, String>? {
+        val raw = input.trim()
+        if (raw.isEmpty()) return null
+        val slug = when {
+            raw.startsWith("mygo-music://", ignoreCase = true) -> {
+                val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+                uri.query.orEmpty().split("&")
+                    .firstOrNull { it.startsWith("repo=") }
+                    ?.substringAfter("repo=")
+                    ?.let { java.net.URLDecoder.decode(it, "UTF-8") }
+                    .orEmpty()
+            }
+            raw.contains("github.com/", ignoreCase = true) -> {
+                raw.substringAfter("github.com/", "").substringBefore("?").substringBefore("#")
+                    .removeSuffix(".git").trim('/')
+            }
+            else -> raw.trim('/')
+        }
+        val parts = slug.split("/").filter { it.isNotBlank() }
+        if (parts.size < 2) return null
+        return parts[0] to parts[1]
+    }
+
+    /**
+     * Converts common ES module exports (`export async function ...`, `export default ...`)
+     * into QuickJS-friendly CommonJS assignments without needing an external bundler.
+     */
+    fun transformEsmToSandboxCjs(code: String): String {
+        var out = code
+        // Named async/sync function exports -> exports.name = ...
+        out = Regex("""(?m)^\s*export\s+async\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(""")
+            .replace(out) { m -> "exports.${m.groupValues[1]} = async function ${m.groupValues[1]}(" }
+        out = Regex("""(?m)^\s*export\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(""")
+            .replace(out) { m -> "exports.${m.groupValues[1]} = function ${m.groupValues[1]}(" }
+        // Exported const/let/var declarations -> exports.name = ...
+        out = Regex("""(?m)^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=""")
+            .replace(out) { m -> "var ${m.groupValues[1]} = exports.${m.groupValues[1]} =" }
+        // Default export -> module.exports = ...
+        out = Regex("""(?m)^\s*export\s+default\s+""")
+            .replace(out, "module.exports = ")
+        // Strip unsupported bare `export { a, b }` statements into property assignments
+        out = Regex("""(?m)^\s*export\s*\{([^}]+)\}\s*;?""").replace(out) { m ->
+            m.groupValues[1].split(",").mapNotNull { entry ->
+                val clean = entry.trim()
+                if (clean.isEmpty()) return@mapNotNull null
+                val parts = clean.split(Regex("""\s+as\s+"""))
+                val local = parts[0].trim()
+                val exported = parts.getOrNull(1)?.trim() ?: local
+                "exports.$exported = $local;"
+            }.joinToString(" ")
+        }
+        return out
+    }
+
+    fun parseZipPackage(zipBytes: ByteArray): Result<ScriptSourceRecord> = runCatching {
+        val files = LinkedHashMap<String, String>()
+        java.util.zip.ZipInputStream(zipBytes.inputStream()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val norm = entry.name.replace('\\', '/').trimStart('/')
+                    if (norm.endsWith(".json", ignoreCase = true) || norm.endsWith(".js", ignoreCase = true) || norm.endsWith(".mjs", ignoreCase = true)) {
+                        files[norm] = zis.bufferedReader(Charsets.UTF_8).readText()
+                    }
+                }
+                entry = zis.nextEntry
+            }
+        }
+        val manifestEntry = files.entries.firstOrNull {
+            it.key.equals("plugin.json", ignoreCase = true) || it.key.endsWith("/plugin.json", ignoreCase = true)
+        } ?: throw IllegalArgumentException("压缩包内未找到 plugin.json")
+        val prefix = manifestEntry.key.substringBeforeLast('/', "")
+        val manifest = parseManifest(manifestEntry.value).getOrThrow()
+        val mainKey = if (prefix.isEmpty()) manifest.main else "$prefix/${manifest.main}"
+        val rawCode = files[mainKey]
+            ?: files.entries.firstOrNull { it.key.endsWith("/${manifest.main}") || it.key == manifest.main }?.value
+            ?: throw IllegalArgumentException("压缩包内未找到入口脚本 ${manifest.main}")
+        val transformed = transformEsmToSandboxCjs(rawCode)
+        val mergedDomains = (manifest.networkDomains + ScriptSourceSecurity.extractDeclaredDomains(rawCode)).distinct()
+        ScriptSourceRecord(
+            id = "mygo_${manifest.id}",
+            name = manifest.name,
+            format = ScriptSourceFormat.MYGO_PLUGIN,
+            code = transformed,
+            sha256 = ScriptSourceSecurity.computeSha256(transformed),
+            allowedDomains = mergedDomains,
+            enabled = true,
+            priority = 100,
+            version = manifest.version,
+            requestHeaders = manifest.requestHeaders,
+            settingsSchemaJson = manifest.settingsSchemaJson,
+        )
+    }
+}
 
 /**
  * Pure JVM security, integrity, and format-detection helpers for plugin scripts.
@@ -80,10 +236,12 @@ object ScriptSourceSecurity {
 
     fun detectFormat(code: String): ScriptSourceFormat {
         val lower = code.lowercase()
-        return if (lower.contains("module.exports") || lower.contains("getmediasource")) {
-            ScriptSourceFormat.MUSICFREE_CJS
-        } else {
-            ScriptSourceFormat.LX_CUSTOM
+        return when {
+            lower.contains("defineplugin") || lower.contains("getstreamurl") || lower.contains("export async function search") ->
+                ScriptSourceFormat.MYGO_PLUGIN
+            lower.contains("module.exports") || lower.contains("getmediasource") ->
+                ScriptSourceFormat.MUSICFREE_CJS
+            else -> ScriptSourceFormat.LX_CUSTOM
         }
     }
 
@@ -251,7 +409,7 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
                         val body = args.getOrNull(2)?.toString()
                         val validated = ScriptSourceSecurity.validateScriptRequestUrl(urlStr, record.allowedDomains)
                             .getOrThrow()
-                        executeWhitelistedHttp(validated, method, body)
+                        executeWhitelistedHttp(validated, method, body, record.requestHeaders)
                     }
                     quickJs.function("fluentBase64Encode") { args ->
                         val text = args.getOrNull(0)?.toString().orEmpty()
@@ -278,6 +436,7 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
         url: URL,
         method: String,
         body: String?,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): String = withContext(Dispatchers.IO) {
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = if (method == "POST") "POST" else "GET"
@@ -285,6 +444,9 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
             readTimeout = 8_000
             instanceFollowRedirects = false
             setRequestProperty("Accept", "application/json, text/plain, */*")
+            extraHeaders.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) setRequestProperty(k, v)
+            }
             if (requestMethod == "POST" && !body.isNullOrEmpty()) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
@@ -321,6 +483,33 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
             var __fluentInitSources = {};
             var module = { exports: {} };
             var exports = module.exports;
+            globalThis.definePlugin = function(pluginDef) {
+                if (pluginDef && typeof pluginDef === 'object') {
+                    module.exports = pluginDef;
+                }
+                return pluginDef;
+            };
+            globalThis.host = {
+                settings: {},
+                http: {
+                    request: async function(url, options) {
+                        const method = (options && options.method) ? options.method : 'GET';
+                        const body = (options && options.body) ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)) : '';
+                        return JSON.parse(await fluentHttpRequest(url, method, body));
+                    }
+                }
+            };
+            globalThis.fetch = async function(url, options) {
+                const method = (options && options.method) ? options.method : 'GET';
+                const body = (options && options.body) ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)) : '';
+                const res = JSON.parse(await fluentHttpRequest(String(url), method, body));
+                return {
+                    ok: res.statusCode >= 200 && res.statusCode < 300,
+                    status: res.statusCode,
+                    text: async function() { return String(res.body || ''); },
+                    json: async function() { return JSON.parse(res.body || '{}'); }
+                };
+            };
             function require(name) {
                 if (name === 'axios') {
                     return {
@@ -382,6 +571,18 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
             (async function() {
                 const payload = JSON.parse('$safePayload');
                 if ('$action' === 'resolveMusicUrl') {
+                    const mygoStreamFn = module.exports.getStreamUrl || module.exports.stream;
+                    if (typeof mygoStreamFn === 'function') {
+                        const res = await mygoStreamFn(payload.id, {
+                            id: payload.id,
+                            title: payload.title,
+                            artist: payload.artist,
+                            album: payload.album,
+                            quality: payload.quality
+                        });
+                        const resolvedUrl = typeof res === 'string' ? res : ((res && res.url) || '');
+                        return JSON.stringify({ url: String(resolvedUrl || ''), quality: payload.quality, durationMs: 0 });
+                    }
                     if (typeof module.exports.getMediaSource === 'function') {
                         const res = await module.exports.getMediaSource({
                             id: payload.id,
@@ -409,20 +610,38 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
                         });
                         return JSON.stringify({ url: String(url || ''), quality: payload.quality, durationMs: 0 });
                     }
-                    throw new Error('脚本未实现 getMediaSource 或 lx.on(request)');
+                    throw new Error('脚本未实现 getStreamUrl / getMediaSource 或 lx.on(request)');
                 }
                 if ('$action' === 'searchTracks') {
                     if (typeof module.exports.search === 'function') {
                         const res = await module.exports.search(payload.query, 1, 'music');
-                        const list = (res && res.data) ? res.data : [];
-                        return JSON.stringify(list.slice(0, payload.limit || 20));
+                        const list = Array.isArray(res) ? res : ((res && (res.tracks || res.items || res.data)) || []);
+                        const normalized = list.slice(0, payload.limit || 20).map(function(item) {
+                            return {
+                                id: String((item && (item.id || item.songmid)) || ''),
+                                title: String((item && (item.title || item.name)) || ''),
+                                artist: String((item && (item.artist || (Array.isArray(item.artists) ? item.artists.join(' / ') : item.artists))) || ''),
+                                album: String((item && (item.album || item.albumName)) || ''),
+                                artworkUrl: String((item && (item.artworkUrl || item.cover || item.coverUrl || item.artwork)) || ''),
+                                durationMs: Number((item && (item.durationMs || (item.duration ? item.duration * 1000 : 0))) || 0)
+                            };
+                        });
+                        return JSON.stringify(normalized);
                     }
                     return '[]';
                 }
                 if ('$action' === 'fetchLyrics') {
-                    if (typeof module.exports.getLyric === 'function') {
-                        const res = await module.exports.getLyric({ id: payload.id, title: payload.title, artist: payload.artist });
-                        return JSON.stringify(res || null);
+                    const lyricFn = module.exports.lyrics || module.exports.getLyrics || module.exports.getLyric;
+                    if (typeof lyricFn === 'function') {
+                        const res = await lyricFn(payload.id, { id: payload.id, title: payload.title, artist: payload.artist });
+                        if (typeof res === 'string') return JSON.stringify({ rawLrc: res, translation: '' });
+                        if (res && typeof res === 'object') {
+                            return JSON.stringify({
+                                rawLrc: res.rawLrc || res.lyrics || res.lrc || '',
+                                translation: res.translation || res.tlyric || ''
+                            });
+                        }
+                        return 'null';
                     }
                     return 'null';
                 }
@@ -490,6 +709,8 @@ class SandboxedScriptRunner(
                                     putString(ScriptSourceSandboxService.KEY_CODE, record.code)
                                     putString(ScriptSourceSandboxService.KEY_SHA256, record.sha256)
                                     putStringArrayList(ScriptSourceSandboxService.KEY_DOMAINS, ArrayList(record.allowedDomains))
+                                    putStringArrayList(ScriptSourceSandboxService.KEY_HEADER_KEYS, ArrayList(record.requestHeaders.keys))
+                                    putStringArrayList(ScriptSourceSandboxService.KEY_HEADER_VALS, ArrayList(record.requestHeaders.values))
                                     putString(ScriptSourceSandboxService.KEY_QUALITY, qualityLevel)
                                     putString(ScriptSourceSandboxService.KEY_QUERY, query)
                                     putInt(ScriptSourceSandboxService.KEY_LIMIT, limit)
@@ -604,7 +825,8 @@ class ScriptMusicSource(
     override val displayName: String = record.name
     override val capabilities: Set<SourceCapability> = when (record.format) {
         ScriptSourceFormat.LX_CUSTOM -> setOf(SourceCapability.PLAYBACK_RESOLVE)
-        ScriptSourceFormat.MUSICFREE_CJS -> setOf(
+        ScriptSourceFormat.MUSICFREE_CJS,
+        ScriptSourceFormat.MYGO_PLUGIN -> setOf(
             SourceCapability.SEARCH,
             SourceCapability.PLAYBACK_RESOLVE,
             SourceCapability.LYRICS,
@@ -640,6 +862,11 @@ class ScriptSourceStore(context: Context) {
                 val domains = (o["allowedDomains"] as? JsonArray)
                     ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                     .orEmpty()
+                val headersObj = o["requestHeaders"] as? JsonObject
+                val headers = headersObj?.entries?.mapNotNull { (k, v) ->
+                    val s = (v as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                    k to s
+                }?.toMap().orEmpty()
                 ScriptSourceRecord(
                     id = id,
                     name = o.str("name").ifBlank { "脚本音源" },
@@ -649,6 +876,10 @@ class ScriptSourceStore(context: Context) {
                     allowedDomains = domains,
                     enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: true,
                     priority = (o["priority"] as? JsonPrimitive)?.intOrNull ?: 100,
+                    version = o.str("version").ifBlank { "1.0.0" },
+                    repoUrl = o.str("repoUrl"),
+                    requestHeaders = headers,
+                    settingsSchemaJson = o.str("settingsSchemaJson"),
                 )
             }.sortedBy { it.priority }
         }.getOrDefault(emptyList())
@@ -667,6 +898,15 @@ class ScriptSourceStore(context: Context) {
                             put("sha256", r.sha256)
                             put("enabled", r.enabled)
                             put("priority", idx)
+                            put("version", r.version)
+                            put("repoUrl", r.repoUrl)
+                            put("settingsSchemaJson", r.settingsSchemaJson)
+                            put(
+                                "requestHeaders",
+                                buildJsonObject {
+                                    r.requestHeaders.forEach { (k, v) -> put(k, v) }
+                                },
+                            )
                             put(
                                 "allowedDomains",
                                 buildJsonArray {

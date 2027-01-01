@@ -162,4 +162,107 @@ class GitHubUpdateManagerTest {
 
         assertNull(GitHubUpdateManager.extractExpectedSha256("no checksum here"))
     }
+
+    @Test
+    fun compareSemVer_ordersChannelStagesCorrectly() {
+        assertTrue(GitHubUpdateManager.compareSemVer("2.0.7-dev.1", "2.0.6") > 0)
+        assertTrue(GitHubUpdateManager.compareSemVer("2.0.7-dev.2", "2.0.7-dev.1") > 0)
+        assertTrue(GitHubUpdateManager.compareSemVer("2.0.7-beta.1", "2.0.7-dev.2") > 0)
+        assertTrue(GitHubUpdateManager.compareSemVer("2.0.7-beta.2", "2.0.7-beta.1") > 0)
+        assertTrue(GitHubUpdateManager.compareSemVer("2.0.7-rc.1", "2.0.7-beta.2") > 0)
+        assertTrue(GitHubUpdateManager.compareSemVer("2.0.7", "2.0.7-rc.1") > 0)
+        assertTrue(GitHubUpdateManager.compareSemVer("2.0.7", "2.0.7-dev.9") > 0)
+    }
+
+    @Test
+    fun classifyReleaseChannel_andInferFromVersionName() {
+        assertEquals(UpdateChannel.DEV, GitHubUpdateManager.classifyReleaseChannel("v2.0.7-dev.1", true))
+        assertEquals(UpdateChannel.DEV, GitHubUpdateManager.classifyReleaseChannel("v2.0.7.dev2", false))
+        assertEquals(UpdateChannel.BETA, GitHubUpdateManager.classifyReleaseChannel("v2.0.7-beta.1", true))
+        assertEquals(UpdateChannel.BETA, GitHubUpdateManager.classifyReleaseChannel("v2.0.7-rc.1", true))
+        assertEquals(UpdateChannel.BETA, GitHubUpdateManager.classifyReleaseChannel("v2.0.7-preview", true))
+        assertEquals(UpdateChannel.STABLE, GitHubUpdateManager.classifyReleaseChannel("v2.0.6", false))
+
+        assertEquals(UpdateChannel.DEV, UpdateChannel.inferFromVersionName("2.0.7-dev.1"))
+        assertEquals(UpdateChannel.BETA, UpdateChannel.inferFromVersionName("2.0.7-beta.1"))
+        assertEquals(UpdateChannel.BETA, UpdateChannel.inferFromVersionName("2.0.7-rc.1"))
+        assertEquals(UpdateChannel.STABLE, UpdateChannel.inferFromVersionName("2.0.6"))
+    }
+
+    @Test
+    fun parseGitHubReleaseListForChannel_filtersByChannelAndPicksHighest() {
+        val raw = """
+            [
+              {
+                "tag_name": "v2.0.8-dev.1",
+                "name": "Draft Dev",
+                "draft": true,
+                "prerelease": true,
+                "published_at": "2027-01-03T00:00:00Z",
+                "assets": []
+              },
+              {
+                "tag_name": "v2.0.7-dev.2",
+                "name": "Dev 2",
+                "draft": false,
+                "prerelease": true,
+                "published_at": "2027-01-02T00:00:00Z",
+                "assets": []
+              },
+              {
+                "tag_name": "v2.0.7-beta.1",
+                "name": "Beta 1",
+                "draft": false,
+                "prerelease": true,
+                "published_at": "2027-01-02T12:00:00Z",
+                "assets": []
+              },
+              {
+                "tag_name": "v2.0.6",
+                "name": "Stable 2.0.6",
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2027-01-01T00:00:00Z",
+                "assets": []
+              }
+            ]
+        """.trimIndent()
+
+        assertEquals("v2.0.6", GitHubUpdateManager.parseGitHubReleaseListForChannel(raw, UpdateChannel.STABLE)?.tagName)
+        assertEquals("v2.0.7-beta.1", GitHubUpdateManager.parseGitHubReleaseListForChannel(raw, UpdateChannel.BETA)?.tagName)
+        assertEquals("v2.0.7-beta.1", GitHubUpdateManager.parseGitHubReleaseListForChannel(raw, UpdateChannel.DEV)?.tagName)
+
+        val devNewerRaw = """
+            [
+              {
+                "tag_name": "v2.0.8-dev.1",
+                "name": "Dev 2.0.8",
+                "draft": false,
+                "prerelease": true,
+                "published_at": "2027-01-03T00:00:00Z",
+                "assets": []
+              },
+              {
+                "tag_name": "v2.0.7-beta.1",
+                "name": "Beta 1",
+                "draft": false,
+                "prerelease": true,
+                "published_at": "2027-01-02T12:00:00Z",
+                "assets": []
+              },
+              {
+                "tag_name": "v2.0.6",
+                "name": "Stable 2.0.6",
+                "draft": false,
+                "prerelease": false,
+                "published_at": "2027-01-01T00:00:00Z",
+                "assets": []
+              }
+            ]
+        """.trimIndent()
+
+        assertEquals("v2.0.6", GitHubUpdateManager.parseGitHubReleaseListForChannel(devNewerRaw, UpdateChannel.STABLE)?.tagName)
+        assertEquals("v2.0.7-beta.1", GitHubUpdateManager.parseGitHubReleaseListForChannel(devNewerRaw, UpdateChannel.BETA)?.tagName)
+        assertEquals("v2.0.8-dev.1", GitHubUpdateManager.parseGitHubReleaseListForChannel(devNewerRaw, UpdateChannel.DEV)?.tagName)
+    }
 }

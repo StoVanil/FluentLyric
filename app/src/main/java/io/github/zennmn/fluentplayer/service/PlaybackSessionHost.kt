@@ -26,6 +26,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
@@ -173,6 +174,15 @@ object PlaybackSessionHost {
 
     @Volatile
     private var backgroundConsecutiveFailures: Int = 0
+
+    @Volatile
+    private var sharedNcmClient: NcmClient? = null
+
+    private fun getNcmClient(context: Context): NcmClient {
+        return sharedNcmClient ?: synchronized(this) {
+            sharedNcmClient ?: NcmClient(context.applicationContext).also { sharedNcmClient = it }
+        }
+    }
 
     @Volatile
     private var lastBackgroundErrorTrackId: String? = null
@@ -358,7 +368,17 @@ object PlaybackSessionHost {
                 }
             }
         }
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 45_000,
+                /* bufferForPlaybackMs = */ 600,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500,
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         val created = ExoPlayer.Builder(appCtx, renderersFactory)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(
                 DefaultMediaSourceFactory(DefaultDataSource.Factory(appCtx, httpFactory)),
             )
@@ -377,6 +397,9 @@ object PlaybackSessionHost {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) {
                         backgroundConsecutiveFailures = 0
+                        if (created.playWhenReady) {
+                            prefetchUpcomingNcmUrls(appCtx, maxAhead = 2)
+                        }
                     } else if (playbackState == Player.STATE_ENDED) {
                         val handler = onTrackEnded
                         if (handler != null) {
@@ -642,7 +665,7 @@ object PlaybackSessionHost {
         val scopeTag = syncedAccountScopeTag
         upcomingPrefetchJob?.cancel()
         upcomingPrefetchJob = serviceScope.launch {
-            val client = NcmClient(appCtx)
+            val client = getNcmClient(appCtx)
             for (tr in targets) {
                 if (!isActive) break
                 val sid = tr.ncmSongId ?: continue
@@ -797,10 +820,10 @@ object PlaybackSessionHost {
         acquireTransitionWakeLock(appCtx)
         backgroundAdvanceJob = serviceScope.launch {
             try {
-                val client = NcmClient(appCtx)
+                val client = getNcmClient(appCtx)
                 var resolved: NcmSongUrl? = null
                 var lastError: Throwable? = null
-                val delays = longArrayOf(0L, 800L, 2_000L, 4_000L)
+                val delays = longArrayOf(0L, 400L, 1_200L, 2_500L)
                 for (waitMs in delays) {
                     if (!isActive || syncedLoadedTrackId != track.id) return@launch
                     if (waitMs > 0L) delay(waitMs)

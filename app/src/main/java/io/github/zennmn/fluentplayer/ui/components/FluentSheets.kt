@@ -63,7 +63,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import io.github.zennmn.fluentplayer.core.ArtworkImageLoader
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -109,7 +111,9 @@ fun FluentQueueSheet(
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val context = LocalContext.current
     val listState = rememberLazyListState()
+    var queueSearchQuery by remember(visible) { mutableStateOf("") }
     var draggingIndex by remember { mutableStateOf<Int?>(null) }
     var draggingDeltaY by remember { mutableFloatStateOf(0f) }
     val latestOnMoveItem by rememberUpdatedState(onMoveItem)
@@ -117,9 +121,14 @@ fun FluentQueueSheet(
     val edgeThresholdPx = with(density) { 56.dp.toPx() }
     val autoScrollStepPx = with(density) { 10.dp.toPx() }
 
-    LaunchedEffect(visible) {
-        if (visible && queue.currentIndex in queue.items.indices) {
-            listState.scrollToItem((queue.currentIndex - 2).coerceAtLeast(0))
+    val displayedQueueItems = remember(queue.items, queueSearchQuery) {
+        val q = queueSearchQuery.trim()
+        if (q.isEmpty()) queue.items.mapIndexed { idx, tr -> idx to tr }
+        else queue.items.mapIndexedNotNull { idx, tr ->
+            if (tr.displayTitle.contains(q, ignoreCase = true) ||
+                tr.displayArtist.contains(q, ignoreCase = true) ||
+                tr.metadata.album.contains(q, ignoreCase = true)
+            ) idx to tr else null
         }
     }
 
@@ -131,17 +140,15 @@ fun FluentQueueSheet(
         headerAction = if (queue.items.isNotEmpty()) {
             {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (queue.currentIndex in queue.items.indices) {
-                        FluentStandardButton(
-                            onClick = {
-                                scope.launch {
-                                    listState.animateScrollToItem((queue.currentIndex - 2).coerceAtLeast(0))
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
-                        ) {
-                            FluentText("定位", style = FluentTheme.typography.caption, color = colors.accent)
-                        }
+                    FluentStandardButton(
+                        onClick = {
+                            scope.launch {
+                                listState.animateScrollToItem(0)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
+                    ) {
+                        FluentText("顶部", style = FluentTheme.typography.caption, color = colors.accent)
                     }
                     if (queue.items.size > 2) {
                         FluentStandardButton(
@@ -184,12 +191,57 @@ fun FluentQueueSheet(
             }
         } else {
             val currentId = queue.currentTrack?.id
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.controlFill)
+                    .border(1.dp, colors.controlStroke, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FluentIcon(
+                    imageVector = FluentIcons.Search,
+                    contentDescription = null,
+                    tint = colors.textSecondary,
+                    modifier = Modifier.size(15.dp),
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    if (queueSearchQuery.isEmpty()) {
+                        FluentText(
+                            text = "搜索队列内歌曲 / 歌手...",
+                            style = FluentTheme.typography.caption,
+                            color = colors.textTertiary,
+                        )
+                    }
+                    BasicTextField(
+                        value = queueSearchQuery,
+                        onValueChange = { queueSearchQuery = it },
+                        singleLine = true,
+                        textStyle = FluentTheme.typography.body.copy(color = colors.textPrimary),
+                        cursorBrush = SolidColor(colors.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (queueSearchQuery.isNotEmpty()) {
+                    FluentIcon(
+                        imageVector = FluentIcons.Close,
+                        contentDescription = "清除",
+                        tint = colors.textSecondary,
+                        modifier = Modifier
+                            .size(15.dp)
+                            .clickable { queueSearchQuery = "" },
+                    )
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .pointerInput(listState, latestQueueSize) {
+                    .pointerInput(listState, latestQueueSize, queueSearchQuery) {
+                        if (queueSearchQuery.isNotBlank()) return@pointerInput
                         detectDragGesturesAfterLongPress(
                             onDragStart = { offset ->
                                 val hit = listState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
@@ -247,7 +299,9 @@ fun FluentQueueSheet(
                     },
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                itemsIndexed(queue.items, key = { _, it -> it.id }) { idxInQueue, track ->
+                itemsIndexed(displayedQueueItems, key = { _, pair -> pair.second.id }) { _, pair ->
+                    val idxInQueue = pair.first
+                    val track = pair.second
                     val isCurrent = track.id == currentId
                     val isDragging = draggingIndex == idxInQueue
                     FluentSwipeSongRow(
@@ -302,10 +356,12 @@ fun FluentQueueSheet(
                                     } else null
                                     mutableStateOf(decoded)
                                 }
-                                LaunchedEffect(track.artworkUrl) {
+                                LaunchedEffect(track.artworkUrl, track.uriString) {
                                     val url = track.artworkUrl
                                     if (thumb == null && !url.isNullOrBlank()) {
                                         thumb = fetchArtwork(url)
+                                    } else if (thumb == null && track.uriString.startsWith("content://")) {
+                                        thumb = ArtworkImageLoader.loadLocalTrackArtwork(context, track.uriString, lowRes = true)
                                     }
                                 }
                                 Box(
@@ -905,6 +961,8 @@ fun FluentCustomizeButtonsSheet(
     topRightActions: List<PlayerActionButton>,
     bottomActions: List<PlayerActionButton>,
     titleRightActions: List<PlayerActionButton> = PlayerCustomActions.DefaultTitleRightActions,
+    transportLeftAction: PlayerActionButton = PlayerCustomActions.DefaultTransportLeft,
+    transportRightAction: PlayerActionButton = PlayerCustomActions.DefaultTransportRight,
     onDismiss: () -> Unit,
     onToggleTopRight: (PlayerActionButton) -> Unit,
     onMoveTopRight: (PlayerActionButton, Int) -> Unit,
@@ -912,6 +970,8 @@ fun FluentCustomizeButtonsSheet(
     onMoveTitleRight: (PlayerActionButton, Int) -> Unit = { _, _ -> },
     onToggleBottom: (PlayerActionButton) -> Unit,
     onMoveBottom: (PlayerActionButton, Int) -> Unit,
+    onSelectTransportLeft: (PlayerActionButton) -> Unit = {},
+    onSelectTransportRight: (PlayerActionButton) -> Unit = {},
     onResetDefaults: () -> Unit,
 ) {
     val colors = FluentTheme.colors
@@ -942,10 +1002,80 @@ fun FluentCustomizeButtonsSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             FluentPivotTabs(
-                tabs = listOf("右上角", "曲名右侧", "底部按钮"),
+                tabs = listOf("右上角", "曲名右侧", "底部按钮", "主控两侧"),
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
             )
+
+            if (selectedTab == 3) {
+                FluentCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FluentText("主控栏预览（上一首 / 播放 / 下一首 两侧）", style = FluentTheme.typography.caption, color = colors.textSecondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FluentBadge(transportLeftAction.shortLabel, containerColor = colors.accentContainer, contentColor = colors.accent)
+                            FluentText("◀   ⏯   ▶", style = FluentTheme.typography.bodyStrong, color = colors.textSecondary)
+                            FluentBadge(transportRightAction.shortLabel, containerColor = colors.accentContainer, contentColor = colors.accent)
+                        }
+                    }
+                }
+                FluentCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        FluentText(
+                            text = "左侧按钮（当前：${transportLeftAction.label}）",
+                            style = FluentTheme.typography.bodyStrong,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                        PlayerCustomActions.SelectableTransportSidePool.forEachIndexed { idx, action ->
+                            val selected = action == transportLeftAction
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectTransportLeft(action) }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FluentIcon(playerActionIcon(action), null, tint = if (selected) colors.accent else colors.textSecondary, modifier = Modifier.size(18.dp))
+                                FluentText(action.label, style = FluentTheme.typography.body, color = if (selected) colors.accent else colors.textPrimary, modifier = Modifier.weight(1f))
+                                if (selected) FluentBadge("已选", containerColor = colors.accentContainer, contentColor = colors.accent)
+                            }
+                            if (idx < PlayerCustomActions.SelectableTransportSidePool.lastIndex) FluentDivider()
+                        }
+                    }
+                }
+                FluentCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        FluentText(
+                            text = "右侧按钮（当前：${transportRightAction.label}）",
+                            style = FluentTheme.typography.bodyStrong,
+                            color = colors.textPrimary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                        PlayerCustomActions.SelectableTransportSidePool.forEachIndexed { idx, action ->
+                            val selected = action == transportRightAction
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectTransportRight(action) }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FluentIcon(playerActionIcon(action), null, tint = if (selected) colors.accent else colors.textSecondary, modifier = Modifier.size(18.dp))
+                                FluentText(action.label, style = FluentTheme.typography.body, color = if (selected) colors.accent else colors.textPrimary, modifier = Modifier.weight(1f))
+                                if (selected) FluentBadge("已选", containerColor = colors.accentContainer, contentColor = colors.accent)
+                            }
+                            if (idx < PlayerCustomActions.SelectableTransportSidePool.lastIndex) FluentDivider()
+                        }
+                    }
+                }
+                return@Column
+            }
 
             val isTopRight = selectedTab == 0
             val isTitleRight = selectedTab == 1

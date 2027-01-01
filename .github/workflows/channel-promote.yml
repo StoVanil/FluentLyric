@@ -1,0 +1,73 @@
+name: Channel Auto Promotion
+
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '仅演练评估，不创建 Tag 或发布 Release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    outputs:
+      should_promote: ${{ steps.eval.outputs.should_promote }}
+      target_tag: ${{ steps.eval.outputs.target_tag }}
+      target_ref: ${{ steps.eval.outputs.target_ref }}
+      target_channel: ${{ steps.eval.outputs.target_channel }}
+      promotion_note: ${{ steps.eval.outputs.promotion_note }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run promotion script self-tests
+        shell: bash
+        run: python3 -m unittest .github/scripts/test_promote_channel.py -v
+
+      - name: Evaluate promotion rules
+        id: eval
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          BETA_DELAY_HOURS: '24'
+          STABLE_SOAK_HOURS: '24'
+        run: python3 .github/scripts/promote_channel.py
+
+      - name: Create and push promoted tag
+        if: steps.eval.outputs.should_promote == 'true' && inputs.dry_run != true
+        shell: bash
+        env:
+          TARGET_TAG: ${{ steps.eval.outputs.target_tag }}
+          TARGET_REF: ${{ steps.eval.outputs.target_ref }}
+          PROMOTION_NOTE: ${{ steps.eval.outputs.promotion_note }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+          if git rev-parse "${TARGET_TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TARGET_TAG} already exists."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${TARGET_TAG}" "${TARGET_REF}" -m "FluentLyric ${TARGET_TAG}: ${PROMOTION_NOTE}"
+          git push origin "${TARGET_TAG}"
+
+  release:
+    needs: evaluate
+    if: needs.evaluate.outputs.should_promote == 'true' && inputs.dry_run != true
+    uses: ./.github/workflows/release.yml
+    with:
+      tag_name: ${{ needs.evaluate.outputs.target_tag }}
+      ref: ${{ needs.evaluate.outputs.target_tag }}
+      promotion_note: ${{ needs.evaluate.outputs.promotion_note }}
+    secrets: inherit

@@ -34,7 +34,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import io.github.zennmn.fluentplayer.core.ArtworkImageLoader
+import io.github.zennmn.fluentplayer.ui.components.longPressCopy
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -413,9 +417,14 @@ fun LibraryScreen(
                     bannerBitmap = null,
                     collapseProgress = 1f,
                     showBackButton = viewMode == 1 && selectedFolderPath != null,
-                    onNavigationClick = {
-                        if (viewMode == 1 && selectedFolderPath != null) selectedFolderPath = null
-                        else onOpenDrawer()
+                    onParentBreadcrumbClick = if (viewMode == 1) ({
+                        selectedFolderPath = null
+                        viewMode = 0
+                    }) else null,
+                    onNavigationClick = when {
+                        viewMode == 1 && selectedFolderPath != null -> ({ selectedFolderPath = null })
+                        windowInfo.useSideNavigation -> null
+                        else -> onOpenDrawer
                     },
                     onToggleCollapse = null,
                     isManuallyCollapsed = true,
@@ -759,12 +768,26 @@ private fun FluentTrackGridCard(
                     .border(1.dp, colors.controlStroke, RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                val bmp = remember(track.id, track.metadata.artworkBytes) {
+                val context = LocalContext.current
+                val embeddedBmp = remember(track.id, track.metadata.artworkBytes) {
                     val bytes = track.metadata.artworkBytes
                     if (bytes != null && bytes.isNotEmpty()) {
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     } else null
                 }
+                var localBmp by remember(track.uriString) {
+                    mutableStateOf(
+                        embeddedBmp ?: ArtworkImageLoader.getCachedLocalArtwork(track.uriString, lowRes = true),
+                    )
+                }
+                LaunchedEffect(track.uriString, embeddedBmp) {
+                    if (embeddedBmp != null) {
+                        localBmp = embeddedBmp
+                    } else if (localBmp == null && track.uriString.startsWith("content://")) {
+                        localBmp = ArtworkImageLoader.loadLocalTrackArtwork(context, track.uriString, lowRes = true)
+                    }
+                }
+                val bmp = embeddedBmp ?: localBmp
                 if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
@@ -813,6 +836,7 @@ private fun FluentTrackGridCard(
                     color = if (isCurrent) colors.accent else colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.longPressCopy(text = "${track.displayTitle} - ${track.displayArtist}", label = "曲目信息"),
                 )
                 FluentText(
                     text = track.displayArtist,
@@ -896,12 +920,26 @@ private fun FluentTrackRow(
                     .border(1.dp, colors.controlStroke, thumbShape),
                 contentAlignment = Alignment.Center,
             ) {
-                val bmp = remember(track.id, track.metadata.artworkBytes) {
+                val context = LocalContext.current
+                val embeddedBmp = remember(track.id, track.metadata.artworkBytes) {
                     val bytes = track.metadata.artworkBytes
                     if (bytes != null && bytes.isNotEmpty()) {
                         BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     } else null
                 }
+                var localBmp by remember(track.uriString) {
+                    mutableStateOf(
+                        embeddedBmp ?: ArtworkImageLoader.getCachedLocalArtwork(track.uriString, lowRes = true),
+                    )
+                }
+                LaunchedEffect(track.uriString, embeddedBmp) {
+                    if (embeddedBmp != null) {
+                        localBmp = embeddedBmp
+                    } else if (localBmp == null && track.uriString.startsWith("content://")) {
+                        localBmp = ArtworkImageLoader.loadLocalTrackArtwork(context, track.uriString, lowRes = true)
+                    }
+                }
+                val bmp = embeddedBmp ?: localBmp
                 if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
@@ -931,6 +969,7 @@ private fun FluentTrackRow(
                     color = if (isCurrent) colors.accent else colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.longPressCopy(text = "${track.displayTitle} - ${track.displayArtist}", label = "曲目信息"),
                 )
                 val sub = buildString {
                     append(track.displayArtist)

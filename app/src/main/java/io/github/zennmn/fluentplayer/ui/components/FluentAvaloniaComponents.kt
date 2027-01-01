@@ -2,6 +2,7 @@ package io.github.zennmn.fluentplayer.ui.components
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -13,7 +14,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -146,18 +150,27 @@ val DefaultHeroRibbonQuotes = listOf(
     "于无声处听见回响",
 )
 
+data class LiveHeroLyric(
+    val prev: String = "",
+    val current: String = "",
+    val next: String = "",
+    val progress: Float = 0f,
+)
+
 /**
  * ClassIsland / WinUI 3 app title bar for mobile:
- * hamburger navigation button (or back arrow) + current parent tab icon + `父页面 > 子页面` + version + actions.
+ * optional navigation button (hidden on Pad where sidebar is already visible) +
+ * clickable parent breadcrumb (`父页面 > 子页面`) + version + actions.
  */
 @Composable
 fun FluentWinUiTopBar(
     parentTitle: String,
     versionText: String,
-    onNavigationClick: () -> Unit,
+    onNavigationClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     parentIcon: ImageVector = FluentIcons.MusicNote,
     childTitle: String? = null,
+    onParentBreadcrumbClick: (() -> Unit)? = null,
     showBackButton: Boolean = false,
     overDarkBanner: Boolean = false,
     chromeDarkBlend: Float? = null,
@@ -188,44 +201,31 @@ fun FluentWinUiTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(48.dp)
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = if (onNavigationClick != null) 6.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(btnHoverBg)
-                    .clickable(onClick = onNavigationClick),
-                contentAlignment = Alignment.Center,
-            ) {
-                FluentIcon(
-                    imageVector = if (showBackButton) FluentIcons.ArrowLeft else FluentIcons.Navigation,
-                    contentDescription = if (showBackButton) "返回" else "打开侧边栏",
-                    tint = fgPrimary,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-
-            // Parent tab icon mark (replaces fixed app mark)
-            Box(
-                modifier = Modifier
-                    .size(21.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(iconBadgeBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                FluentIcon(
-                    imageVector = parentIcon,
-                    contentDescription = null,
-                    tint = iconBadgeTint,
-                    modifier = Modifier.size(13.dp),
-                )
+            if (onNavigationClick != null) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(btnHoverBg)
+                        .clickable(onClick = onNavigationClick),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FluentIcon(
+                        imageVector = if (showBackButton) FluentIcons.ArrowLeft else FluentIcons.Navigation,
+                        contentDescription = if (showBackButton) "返回" else "打开侧边栏",
+                        tint = fgPrimary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
             }
 
             // Breadcrumb <-> Compact Sticky Title seamless handoff (100% reversible)
             val handoff = stickyTitleHandoffProgress.coerceIn(0f, 1f)
+            val parentCanNavigate = !childTitle.isNullOrBlank() && onParentBreadcrumbClick != null
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -242,12 +242,39 @@ fun FluentWinUiTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    FluentText(
-                        text = parentTitle,
-                        style = FluentTheme.typography.bodyStrong.copy(fontSize = 13.5.sp),
-                        color = if (!childTitle.isNullOrBlank()) fgSecondary else fgPrimary,
-                        maxLines = 1,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .then(
+                                if (parentCanNavigate) {
+                                    Modifier.clickable(onClick = onParentBreadcrumbClick!!)
+                                } else Modifier,
+                            )
+                            .padding(horizontal = 3.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(21.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(iconBadgeBg),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FluentIcon(
+                                imageVector = parentIcon,
+                                contentDescription = null,
+                                tint = iconBadgeTint,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                        FluentText(
+                            text = parentTitle,
+                            style = FluentTheme.typography.bodyStrong.copy(fontSize = 13.5.sp),
+                            color = if (!childTitle.isNullOrBlank()) fgSecondary else fgPrimary,
+                            maxLines = 1,
+                        )
+                    }
                     if (!childTitle.isNullOrBlank()) {
                         FluentIcon(
                             imageVector = FluentIcons.ChevronRight,
@@ -325,10 +352,17 @@ fun FluentRibbonHeroArtwork(
     accentLight: Color,
     modifier: Modifier = Modifier,
     quotes: List<String> = DefaultHeroRibbonQuotes.take(3),
+    liveLyric: LiveHeroLyric? = null,
 ) {
     val bgTop = Color(0xFF0A0D14)
     val bgBottom = Color(0xFF101724)
-    val displayQuotes = if (quotes.size >= 3) quotes.take(3) else (quotes + DefaultHeroRibbonQuotes).take(3)
+    val activeLine = liveLyric?.current?.trim().orEmpty()
+    val hasLiveLyric = activeLine.isNotEmpty()
+    val fallbackQuotes = if (quotes.size >= 3) quotes.take(3) else (quotes + DefaultHeroRibbonQuotes).take(3)
+    val prevPill = if (hasLiveLyric) liveLyric?.prev.orEmpty() else fallbackQuotes[0]
+    val nextPill = if (hasLiveLyric) liveLyric?.next.orEmpty() else fallbackQuotes[2]
+    val centerText = if (hasLiveLyric) activeLine else fallbackQuotes[1]
+    val wordProgress = (liveLyric?.progress ?: 0f).coerceIn(0f, 1f)
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -400,39 +434,146 @@ fun FluentRibbonHeroArtwork(
             }
         }
 
-        // Three frosted random lyric / quote capsules aligned along the tilted ribbon track
+        // Three frosted lyric / quote capsules aligned along the tilted ribbon track
+        // When a track is actively playing, the center capsule displays the live lyric with
+        // AnimatedContent slide/fade transition + per-word/char float-up (逐字浮起)!
         Row(
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(top = 18.dp)
+                .padding(top = 18.dp, start = 12.dp, end = 12.dp)
                 .graphicsLayer { rotationZ = -11f },
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            displayQuotes.forEachIndexed { idx, line ->
-                val pillBg = when (idx) {
-                    0 -> accentColor.copy(alpha = 0.54f)
-                    1 -> Color.White.copy(alpha = 0.14f)
-                    else -> accentLight.copy(alpha = 0.42f)
-                }
+            if (prevPill.isNotBlank()) {
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(pillBg, CircleShape)
-                        .border(0.75.dp, Color.White.copy(alpha = 0.26f), CircleShape)
+                        .background(accentColor.copy(alpha = if (hasLiveLyric) 0.34f else 0.54f), CircleShape)
+                        .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape)
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
                     FluentText(
-                        text = line,
+                        text = prevPill,
                         style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
-                        color = Color.White.copy(alpha = 0.94f),
+                        color = Color.White.copy(alpha = if (hasLiveLyric) 0.62f else 0.94f),
                         maxLines = 1,
-                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(
+                        if (hasLiveLyric) {
+                            Brush.horizontalGradient(
+                                listOf(
+                                    accentColor.copy(alpha = 0.60f),
+                                    Color.White.copy(alpha = 0.24f),
+                                    accentLight.copy(alpha = 0.48f),
+                                ),
+                            )
+                        } else {
+                            Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.14f)))
+                        },
+                        CircleShape,
+                    )
+                    .border(0.9.dp, Color.White.copy(alpha = if (hasLiveLyric) 0.42f else 0.26f), CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                AnimatedContent(
+                    targetState = centerText,
+                    transitionSpec = {
+                        (fadeIn(tween(280)) + slideInVertically(tween(280)) { it / 2 }) togetherWith
+                            (fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 2 })
+                    },
+                    label = "heroLiveLyricSwap",
+                ) { lineText ->
+                    if (hasLiveLyric) {
+                        val tokens = remember(lineText) { splitLyricRibbonTokens(lineText) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val total = tokens.size.coerceAtLeast(1)
+                            tokens.forEachIndexed { idx, token ->
+                                val startF = idx.toFloat() / total.toFloat()
+                                val endF = (idx + 1).toFloat() / total.toFloat()
+                                val local = ((wordProgress - startF) / (endF - startF).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+                                val liftPx = -3.4f * local * (1f - 0.15f * local)
+                                val alpha = 0.58f + 0.42f * local
+                                FluentText(
+                                    text = token,
+                                    style = FluentTheme.typography.badge.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = if (local > 0.2f) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = Color.White.copy(alpha = alpha),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.graphicsLayer {
+                                        translationY = liftPx.dp.toPx()
+                                    },
+                                )
+                            }
+                        }
+                    } else {
+                        FluentText(
+                            text = lineText,
+                            style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                            color = Color.White.copy(alpha = 0.94f),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+            }
+            if (nextPill.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(accentLight.copy(alpha = if (hasLiveLyric) 0.26f else 0.42f), CircleShape)
+                        .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    FluentText(
+                        text = nextPill,
+                        style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                        color = Color.White.copy(alpha = if (hasLiveLyric) 0.58f else 0.94f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
         }
     }
+}
+
+private fun splitLyricRibbonTokens(line: String): List<String> {
+    val trimmed = line.trim().take(24)
+    val result = ArrayList<String>()
+    val latinBuf = StringBuilder()
+    fun flushLatin() {
+        if (latinBuf.isNotEmpty()) {
+            result.add(latinBuf.toString())
+            latinBuf.setLength(0)
+        }
+    }
+    for (ch in trimmed) {
+        if (ch.code <= 0x024F && !ch.isWhitespace()) {
+            latinBuf.append(ch)
+        } else if (ch.isWhitespace()) {
+            if (latinBuf.isNotEmpty()) {
+                latinBuf.append(' ')
+                flushLatin()
+            } else {
+                result.add(" ")
+            }
+        } else {
+            flushLatin()
+            result.add(ch.toString())
+        }
+    }
+    flushLatin()
+    return if (result.isEmpty()) listOf(trimmed) else result
 }
 
 /**
@@ -449,11 +590,13 @@ fun FluentCollapsingHeroHeader(
     bannerMode: HeroBannerMode,
     bannerBitmap: Bitmap?,
     collapseProgress: Float,
-    onNavigationClick: () -> Unit,
+    onNavigationClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     parentIcon: ImageVector = FluentIcons.MusicNote,
     childTitle: String? = null,
+    onParentBreadcrumbClick: (() -> Unit)? = null,
     ribbonQuotes: List<String> = DefaultHeroRibbonQuotes.take(3),
+    liveLyric: LiveHeroLyric? = null,
     showBackButton: Boolean = false,
     onToggleCollapse: (() -> Unit)? = null,
     isManuallyCollapsed: Boolean = false,
@@ -560,6 +703,7 @@ fun FluentCollapsingHeroHeader(
                                         accentColor = colors.accent,
                                         accentLight = colors.accentLight,
                                         quotes = ribbonQuotes,
+                                        liveLyric = liveLyric,
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }
@@ -602,6 +746,7 @@ fun FluentCollapsingHeroHeader(
                         parentTitle = parentTitle,
                         childTitle = childTitle,
                         parentIcon = parentIcon,
+                        onParentBreadcrumbClick = onParentBreadcrumbClick,
                         versionText = versionText,
                         onNavigationClick = onNavigationClick,
                         showBackButton = showBackButton,
@@ -680,6 +825,7 @@ fun FluentCollapsingHeroHeader(
                     parentTitle = parentTitle,
                     childTitle = childTitle,
                     parentIcon = parentIcon,
+                    onParentBreadcrumbClick = onParentBreadcrumbClick,
                     versionText = versionText,
                     onNavigationClick = onNavigationClick,
                     showBackButton = showBackButton,
@@ -1543,12 +1689,6 @@ fun FluentDrawerPaneContent(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                FluentText(
-                    text = versionText,
-                    style = FluentTheme.typography.caption.copy(fontSize = 11.sp),
-                    color = colors.textSecondary,
-                    modifier = Modifier.padding(end = 8.dp),
-                )
             }
 
             Column(
@@ -1911,6 +2051,7 @@ fun FluentPadFloatingDrawerPanel(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(colors.flyoutSurface)
                 .then(dragHeaderModifier),
         ) {
             if (showTopDragHandle) {
@@ -2030,6 +2171,18 @@ fun FluentPadFloatingDrawerPanel(
                         .background(colors.textTertiary.copy(alpha = 0.42f)),
                 )
             }
+            // Smooth bottom edge fade gradient so scrolling list rows soften before the sheet edge
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, colors.flyoutSurface),
+                        ),
+                    ),
+            )
         }
     }
 }

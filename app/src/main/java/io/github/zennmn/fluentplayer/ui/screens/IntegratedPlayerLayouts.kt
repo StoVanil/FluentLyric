@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import dev.chrisbanes.haze.HazeState
+import eightbitlab.com.blurview.BlurTarget
 import io.github.zennmn.fluentplayer.PlayerUiState
 import io.github.zennmn.fluentplayer.PlayerViewModel
 import io.github.zennmn.fluentplayer.core.PlayerActionButton
@@ -93,10 +94,12 @@ import io.github.zennmn.fluentplayer.ui.components.LyricsSurface
 import io.github.zennmn.fluentplayer.ui.components.MeiloXMotionConstants
 import io.github.zennmn.fluentplayer.ui.components.MeiloXSkipIconButton
 import io.github.zennmn.fluentplayer.ui.components.MorphRect
+import io.github.zennmn.fluentplayer.ui.components.PlayerControlsStyle
 import io.github.zennmn.fluentplayer.ui.components.PlayerLayoutStyle
 import io.github.zennmn.fluentplayer.ui.components.fluentCrossfadeTransition
 import io.github.zennmn.fluentplayer.ui.components.fluentPressSpringScale
 import io.github.zennmn.fluentplayer.ui.components.lerpMorphRect
+import io.github.zennmn.fluentplayer.ui.components.longPressCopy
 import io.github.zennmn.fluentplayer.ui.components.meiloXArtworkVisualFrame
 import io.github.zennmn.fluentplayer.ui.components.meiloXCoverPlaybackSpec
 import io.github.zennmn.fluentplayer.ui.components.meiloXLyricMorphSpring
@@ -120,14 +123,24 @@ fun IntegratedPortraitPlayerBody(
     viewModel: PlayerViewModel,
     layoutStyle: PlayerLayoutStyle,
     hazeState: HazeState,
+    blurTarget: BlurTarget? = null,
     darkBase: Color,
     seedColor: Color,
     effectiveBackdropLuminance: Float = 0.25f,
     whitePalette: ImmersiveWhitePalette,
     accentColor: Color,
+    accentLightColor: Color = accentColor,
+    onAccentColor: Color = FluentTheme.colors.onAccent,
     pureMode: Boolean = false,
     chromeAlpha: Float = 1f,
+    topRightActions: List<PlayerActionButton> = emptyList(),
     titleRightActions: List<PlayerActionButton> = emptyList(),
+    bottomActions: List<PlayerActionButton> = listOf(
+        PlayerActionButton.VIPER_DSP,
+        PlayerActionButton.SLEEP_TIMER,
+        PlayerActionButton.AUDIO_TAGS,
+        PlayerActionButton.MORE,
+    ),
     onAction: (PlayerActionButton) -> Unit = {},
     onSingleTapInPure: () -> Unit = {},
     onUserScrollLyrics: (Boolean) -> Unit = {},
@@ -382,6 +395,11 @@ fun IntegratedPortraitPlayerBody(
                                 text = currentTrack?.displayTitle ?: "未选择曲目",
                                 style = FluentTheme.typography.titleLarge.copy(fontSize = titleSizeSp),
                                 color = Color.White.copy(alpha = whitePalette.primaryAlpha),
+                                modifier = Modifier.longPressCopy(
+                                    text = currentTrack?.displayTitle.orEmpty(),
+                                    label = "歌曲名",
+                                    enabled = currentTrack != null,
+                                ),
                             )
                             FluentText(
                                 text = currentTrack?.displayArtist ?: "请导入音频",
@@ -391,7 +409,12 @@ fun IntegratedPortraitPlayerBody(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .clickable(enabled = currentTrack != null) { onOpenArtist() },
+                                    .longPressCopy(
+                                        text = currentTrack?.displayArtist.orEmpty(),
+                                        label = "歌手",
+                                        enabled = currentTrack != null,
+                                        onClick = { if (currentTrack != null) onOpenArtist() },
+                                    ),
                             )
                         }
                     }
@@ -558,182 +581,82 @@ fun IntegratedPortraitPlayerBody(
                     size = 38.dp,
                     iconSize = 19.dp,
                 )
-            }
-        }
-
-        // Shared transparent bottom transport dock (EXACT SAME HEIGHT for Image 2 & Image 3!)
-        val liveProgress = rememberPlaybackProgress(state.positionMs, state.durationMs)
-        val duration = liveProgress.durationMs.coerceAtLeast(1L)
-        val repeatIcon = when (state.queue.repeatMode) {
-            RepeatMode.ONE -> FluentIcons.RepeatOne
-            RepeatMode.SHUFFLE -> FluentIcons.Shuffle
-            else -> FluentIcons.RepeatAll
-        }
-        val repeatActive = state.queue.repeatMode != RepeatMode.LIST
-
-        if (chromeAlpha > 0.01f) Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .onSizeChanged { bottomDockHeightPx = it.height }
-                .graphicsLayer { alpha = chromeAlpha }
-                .navigationBarsPadding()
-                .padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                MinimalWhiteDotSlider(
-                    value = liveProgress.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
-                    valueRange = 0f..duration.toFloat(),
-                    tintSeed = seedColor,
-                    palette = whitePalette,
-                    trackKey = currentTrack?.id,
-                    onValueChange = { viewModel.previewSeek(it.toLong()) },
-                    onValueChangeFinished = { viewModel.seekTo(it.toLong()) },
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    FluentText(
-                        text = formatTime(liveProgress.positionMs),
-                        style = FluentTheme.typography.badge,
-                        color = Color.White.copy(alpha = whitePalette.secondaryAlpha),
-                    )
-                    FluentText(
-                        text = qualityLabel,
-                        style = FluentTheme.typography.badge,
-                        color = Color.White.copy(alpha = whitePalette.secondaryAlpha * 0.85f),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .clickable(onClick = onOpenQuality)
-                            .padding(horizontal = 6.dp),
-                    )
-                    FluentText(
-                        text = formatTime(liveProgress.durationMs),
-                        style = FluentTheme.typography.badge,
-                        color = Color.White.copy(alpha = whitePalette.secondaryAlpha),
+                if (topRightActions.isNotEmpty()) {
+                    Spacer(Modifier.width(2.dp))
+                    TopRightActionButtons(
+                        actions = topRightActions,
+                        state = state,
+                        pureMode = pureMode,
+                        isAppleImmersive = state.playerControlsStyle != PlayerControlsStyle.FLUENT,
+                        whitePalette = whitePalette,
+                        accentColor = accentColor,
+                        accentLightColor = accentLightColor,
+                        compact = topRightActions.size >= 2,
+                        onAction = onAction,
                     )
                 }
             }
+        }
 
-            // 5-button transparent transport row (matches Image 2 & 3)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FluentSubtleIconButton(
-                    onClick = { viewModel.cycleRepeatMode() },
-                    imageVector = repeatIcon,
-                    contentDescription = "播放模式",
-                    tint = Color.White.copy(alpha = if (repeatActive) 1f else whitePalette.secondaryAlpha),
-                    containerColor = Color.Transparent,
-                    size = 44.dp,
-                    iconSize = 22.dp,
-                )
-                MeiloXSkipIconButton(
-                    onClick = { viewModel.skipPrevious() },
-                    imageVector = FluentIcons.SkipPrevious,
-                    contentDescription = "上一首",
-                    direction = -1,
-                    tint = Color.White.copy(alpha = whitePalette.primaryAlpha),
-                    containerColor = Color.Transparent,
-                    size = 48.dp,
-                    iconSize = 28.dp,
-                )
-                val playInteraction = remember { MutableInteractionSource() }
-                Box(
-                    modifier = Modifier
-                        .fluentPressSpringScale(playInteraction, pressedScale = 0.88f)
-                        .size(58.dp)
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = playInteraction,
-                            indication = androidx.compose.foundation.LocalIndication.current,
-                            onClick = { viewModel.togglePlayPause() },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AnimatedPlayPauseIcon(
-                        isPlaying = state.isPlaying,
-                        contentDescription = if (state.isPlaying) "暂停" else "播放",
-                        tint = Color.White.copy(alpha = whitePalette.primaryAlpha),
-                        iconSize = 36.dp,
-                    )
-                }
-                MeiloXSkipIconButton(
-                    onClick = { viewModel.skipNext() },
-                    imageVector = FluentIcons.SkipNext,
-                    contentDescription = "下一首",
-                    direction = 1,
-                    tint = Color.White.copy(alpha = whitePalette.primaryAlpha),
-                    containerColor = Color.Transparent,
-                    size = 48.dp,
-                    iconSize = 28.dp,
-                )
-                FluentSubtleIconButton(
-                    onClick = onOpenQueue,
-                    imageVector = FluentIcons.Queue,
-                    contentDescription = "播放队列",
-                    tint = Color.White.copy(alpha = whitePalette.secondaryAlpha),
-                    containerColor = Color.Transparent,
-                    size = 44.dp,
-                    iconSize = 22.dp,
-                )
-            }
-
-            // 4-icon bottom utility row (transparent, matches Image 2 & 3)
-            Row(
+        // Shared bottom transport dock (decoupled from layout: honors all 3 PlayerControlsStyle values!)
+        if (chromeAlpha > 0.01f) {
+            Box(
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(bottom = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .onSizeChanged { bottomDockHeightPx = it.height }
+                    .graphicsLayer { alpha = chromeAlpha }
+                    .navigationBarsPadding()
+                    .padding(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 10.dp),
             ) {
-                FluentSubtleIconButton(
-                    onClick = onOpenViper,
-                    imageVector = FluentIcons.Equalizer,
-                    contentDescription = "ViPER4Android 调音",
-                    tint = if (state.viperConfig.masterEnabled) Color.White else Color.White.copy(alpha = whitePalette.secondaryAlpha),
-                    containerColor = Color.Transparent,
-                    size = 40.dp,
-                    iconSize = 19.dp,
-                )
-                FluentSubtleIconButton(
-                    onClick = onOpenSleepTimer,
-                    imageVector = FluentIcons.Timer,
-                    contentDescription = "定时关闭",
-                    tint = Color.White.copy(alpha = if (state.sleepTimerRemainingMs > 0L || state.sleepTimerStopAfterCurrent) 1f else whitePalette.secondaryAlpha),
-                    containerColor = Color.Transparent,
-                    size = 40.dp,
-                    iconSize = 19.dp,
-                )
-                FluentSubtleIconButton(
-                    onClick = onOpenTags,
-                    imageVector = FluentIcons.Info,
-                    contentDescription = "音频标签",
-                    tint = Color.White.copy(alpha = whitePalette.secondaryAlpha),
-                    containerColor = Color.Transparent,
-                    size = 40.dp,
-                    iconSize = 19.dp,
-                )
-                FluentSubtleIconButton(
-                    onClick = onOpenMore,
-                    imageVector = FluentIcons.MoreHorizontal,
-                    contentDescription = "更多",
-                    tint = Color.White.copy(alpha = whitePalette.secondaryAlpha),
-                    containerColor = Color.Transparent,
-                    size = 40.dp,
-                    iconSize = 20.dp,
-                )
+                AnimatedContent(
+                    targetState = state.playerControlsStyle,
+                    transitionSpec = { fluentCrossfadeTransition(preset = curvePreset) },
+                    label = "integratedControlsStyle",
+                ) { controlsStyle ->
+                    when (controlsStyle) {
+                        PlayerControlsStyle.FLUENT -> TransportAndQuickActions(
+                            state = state,
+                            viewModel = viewModel,
+                            pureMode = pureMode,
+                            accentColor = accentColor,
+                            accentLightColor = accentLightColor,
+                            onAccentColor = onAccentColor,
+                            bottomActions = bottomActions,
+                            compact = false,
+                            onAction = onAction,
+                        )
+                        PlayerControlsStyle.MACOS_IMMERSIVE -> AppleImmersiveWhiteControls(
+                            state = state,
+                            viewModel = viewModel,
+                            pureMode = pureMode,
+                            hazeState = hazeState,
+                            blurTarget = blurTarget,
+                            tintSeed = seedColor,
+                            palette = whitePalette,
+                            bottomActions = bottomActions,
+                            compact = false,
+                            onAction = onAction,
+                        )
+                        PlayerControlsStyle.MINIMAL_WHITE_DOT -> MinimalWhiteDotControls(
+                            state = state,
+                            viewModel = viewModel,
+                            pureMode = pureMode,
+                            tintSeed = seedColor,
+                            palette = whitePalette,
+                            bottomActions = bottomActions,
+                            onOpenQuality = onOpenQuality,
+                            onAction = onAction,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun MinimalWhiteDotSlider(
+internal fun MinimalWhiteDotSlider(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     tintSeed: Color,
