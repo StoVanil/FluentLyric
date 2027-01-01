@@ -34,6 +34,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -57,16 +58,19 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DoubleState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,6 +100,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import dev.chrisbanes.haze.HazeState
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -170,9 +175,11 @@ data class HeroLyricToken(
 )
 
 data class LiveHeroLyric(
+    val prev2: String = "",
     val prev: String = "",
     val current: String = "",
     val next: String = "",
+    val next2: String = "",
     val progress: Float = 0f,
     val lineIndex: Int = -1,
     val lineBeginMs: Long = 0L,
@@ -186,6 +193,7 @@ data class LiveHeroLyric(
 
 /**
  * Computes discrete per-char / per-word hero float & brightness motion from live VSync media time.
+ * Uses snappy cubic ease-out so tokens lift immediately on the beat with subtle height (`-1.6.dp`).
  * Returns `(liftDp, alpha)` where `liftDp <= 0` floats upward smoothly.
  */
 fun computeHeroTokenMotion(
@@ -193,18 +201,19 @@ fun computeHeroTokenMotion(
     tokenBeginMs: Long,
     tokenEndMs: Long,
 ): Pair<Float, Float> {
-    val riseMs = (tokenEndMs - tokenBeginMs).toDouble().coerceIn(120.0, 260.0)
+    val riseMs = (tokenEndMs - tokenBeginMs).toDouble().coerceIn(75.0, 160.0)
     val p = ((mediaMs - tokenBeginMs) / riseMs).toFloat().coerceIn(0f, 1f)
-    val ease = p * p * (3f - 2f * p)
-    val liftDp = -3.2f * ease
+    val inv = 1f - p
+    val ease = 1f - inv * inv * inv
+    val liftDp = -1.6f * ease
     val alpha = 0.54f + 0.46f * ease
     return liftDp to alpha
 }
 
 /**
- * Staggered conveyor timing when advancing hero lyric pills one slot at a time:
- * old left exits first (0ms), center->left follows (55ms), right->center rolls in (110ms),
- * and the new right pill enters last (165ms). Mirrored when stepping backward.
+ * Staggered conveyor timing for 5 visible slots (`-2..+2`) plus exit/enter slots (`-3/+3`).
+ * Every leading pill departs `35ms` earlier than the one behind it so adjacent pills
+ * mathematically never collide or overtake each other.
  */
 fun computeHeroConveyorStaggerMs(
     fromSlot: Int,
@@ -212,20 +221,79 @@ fun computeHeroConveyorStaggerMs(
     forward: Boolean,
 ): Long = if (forward) {
     when {
-        fromSlot == -1 && toSlot == -2 -> 0L
-        fromSlot == 0 && toSlot == -1 -> 55L
-        fromSlot == 1 && toSlot == 0 -> 110L
-        fromSlot == 2 && toSlot == 1 -> 165L
+        fromSlot == -2 && toSlot == -3 -> 0L
+        fromSlot == -1 && toSlot == -2 -> 35L
+        fromSlot == 0 && toSlot == -1 -> 70L
+        fromSlot == 1 && toSlot == 0 -> 105L
+        fromSlot == 2 && toSlot == 1 -> 140L
+        fromSlot == 3 && toSlot == 2 -> 175L
         else -> 0L
     }
 } else {
     when {
-        fromSlot == 1 && toSlot == 2 -> 0L
-        fromSlot == 0 && toSlot == 1 -> 55L
-        fromSlot == -1 && toSlot == 0 -> 110L
-        fromSlot == -2 && toSlot == -1 -> 165L
+        fromSlot == 2 && toSlot == 3 -> 0L
+        fromSlot == 1 && toSlot == 2 -> 35L
+        fromSlot == 0 && toSlot == 1 -> 70L
+        fromSlot == -1 && toSlot == 0 -> 105L
+        fromSlot == -2 && toSlot == -1 -> 140L
+        fromSlot == -3 && toSlot == -2 -> 175L
         else -> 0L
     }
+}
+
+/**
+ * Computes pixel-space left X coordinates for every slot in the 5-slot conveyor belt.
+ * Anchors `slot 0` strictly at the horizontal center and chains outward symmetrically by real width.
+ */
+fun computeHeroConveyorTargetXs(
+    viewportW: Float,
+    gapPx: Float,
+    offscreenPadPx: Float,
+    slotWidths: Map<Int, Float>,
+): Map<Int, Float> {
+    val out = LinkedHashMap<Int, Float>()
+    val w0 = slotWidths[0] ?: 140f
+    val x0 = (viewportW - w0) * 0.5f
+    out[0] = x0
+
+    var cursorLeft = x0
+    for (slot in listOf(-1, -2)) {
+        val w = slotWidths[slot] ?: continue
+        val x = cursorLeft - gapPx - w
+        out[slot] = x
+        cursorLeft = x
+    }
+    if (slotWidths.containsKey(-3)) {
+        val w = slotWidths[-3] ?: 120f
+        out[-3] = minOf(cursorLeft - gapPx - w, -w - offscreenPadPx)
+    }
+
+    var cursorRight = x0 + w0
+    for (slot in listOf(1, 2)) {
+        val w = slotWidths[slot] ?: continue
+        val x = cursorRight + gapPx
+        out[slot] = x
+        cursorRight = x + w
+    }
+    if (slotWidths.containsKey(3)) {
+        val w = slotWidths[3] ?: 120f
+        out[3] = maxOf(cursorRight + gapPx, viewportW + offscreenPadPx)
+    }
+    return out
+}
+
+internal fun slotDepthScale(slot: Int): Float = when (abs(slot)) {
+    0 -> 1.03f
+    1 -> 0.94f
+    2 -> 0.89f
+    else -> 0.85f
+}
+
+internal fun slotDepthAlpha(slot: Int): Float = when (abs(slot)) {
+    0 -> 1.0f
+    1 -> 0.88f
+    2 -> 0.68f
+    else -> 0f
 }
 
 /**
@@ -301,9 +369,11 @@ fun rememberLiveHeroLyric(
         SystemClock.uptimeMillis()
     }
     return LiveHeroLyric(
+        prev2 = lines.getOrNull(idx - 2)?.main?.text.orEmpty(),
         prev = lines.getOrNull(idx - 1)?.main?.text.orEmpty(),
         current = cur.main.text,
         next = lines.getOrNull(idx + 1)?.main?.text.orEmpty(),
+        next2 = lines.getOrNull(idx + 2)?.main?.text.orEmpty(),
         progress = frac,
         lineIndex = idx,
         lineBeginMs = cur.begin,
@@ -517,10 +587,12 @@ fun FluentRibbonHeroArtwork(
     val bgBottom = Color(0xFF101724)
     val activeLine = liveLyric?.current?.trim().orEmpty()
     val hasLiveLyric = activeLine.isNotEmpty()
-    val fallbackQuotes = if (quotes.size >= 3) quotes.take(3) else (quotes + DefaultHeroRibbonQuotes).take(3)
-    val prevPill = if (hasLiveLyric) liveLyric?.prev.orEmpty() else fallbackQuotes[0]
-    val nextPill = if (hasLiveLyric) liveLyric?.next.orEmpty() else fallbackQuotes[2]
-    val centerText = if (hasLiveLyric) activeLine else fallbackQuotes[1]
+    val fallbackQuotes = (quotes + DefaultHeroRibbonQuotes).take(5)
+    val prev2Pill = if (hasLiveLyric) liveLyric?.prev2.orEmpty() else fallbackQuotes[0]
+    val prevPill = if (hasLiveLyric) liveLyric?.prev.orEmpty() else fallbackQuotes[1]
+    val centerText = if (hasLiveLyric) activeLine else fallbackQuotes[2]
+    val nextPill = if (hasLiveLyric) liveLyric?.next.orEmpty() else fallbackQuotes[3]
+    val next2Pill = if (hasLiveLyric) liveLyric?.next2.orEmpty() else fallbackQuotes[4]
     val wordProgress = (liveLyric?.progress ?: 0f).coerceIn(0f, 1f)
     Box(
         modifier = modifier
@@ -625,6 +697,7 @@ fun FluentRibbonHeroArtwork(
         }
 
         val conveyorItems = remember { mutableStateListOf<HeroConveyorItem>() }
+        val measuredWidths = remember { mutableStateMapOf<String, Int>() }
         val lastLineIndex = remember { mutableStateOf<Int?>(null) }
         val lastIsLive = remember { mutableStateOf<Boolean?>(null) }
         val effectiveTokens = remember(centerText, liveLyric?.lineIndex, liveLyric?.tokens) {
@@ -649,16 +722,32 @@ fun FluentRibbonHeroArtwork(
             }
         }
 
-        LaunchedEffect(hasLiveLyric, liveLyric?.lineIndex, prevPill, centerText, nextPill, effectiveTokens) {
+        LaunchedEffect(hasLiveLyric, liveLyric?.lineIndex, prev2Pill, prevPill, centerText, nextPill, next2Pill, effectiveTokens) {
             val idx = liveLyric?.lineIndex ?: -1
             val prevMode = lastIsLive.value
             val prevIdx = lastLineIndex.value
             if (!hasLiveLyric) {
                 if (prevMode != false || conveyorItems.isEmpty()) {
                     conveyorItems.clear()
-                    conveyorItems.add(HeroConveyorItem("quote_prev", -1, prevPill, false, -1, -1, 0L, false, emptyList()))
-                    conveyorItems.add(HeroConveyorItem("quote_center", 0, centerText, false, 0, 0, 0L, false, emptyList()))
-                    conveyorItems.add(HeroConveyorItem("quote_next", 1, nextPill, false, 1, 1, 0L, false, emptyList()))
+                    measuredWidths.clear()
+                    listOf(-2 to prev2Pill, -1 to prevPill, 0 to centerText, 1 to nextPill, 2 to next2Pill).forEach { (slot, text) ->
+                        if (text.isNotBlank()) {
+                            conveyorItems.add(
+                                HeroConveyorItem(
+                                    id = "quote_$slot",
+                                    lineIndex = slot,
+                                    text = text,
+                                    isLive = false,
+                                    targetSlot = slot,
+                                    initialSlot = slot,
+                                    staggerMs = 0L,
+                                    isExiting = false,
+                                    isNewlyInserted = false,
+                                    tokens = emptyList(),
+                                ),
+                            )
+                        }
+                    }
                     lastIsLive.value = false
                     lastLineIndex.value = -1
                 }
@@ -667,33 +756,61 @@ fun FluentRibbonHeroArtwork(
 
             if (prevMode != true || prevIdx == null || conveyorItems.isEmpty() || abs(idx - prevIdx) != 1) {
                 conveyorItems.clear()
-                conveyorItems.add(HeroConveyorItem("live_${idx - 1}", idx - 1, prevPill, true, -1, -1, 0L, false, emptyList()))
-                conveyorItems.add(HeroConveyorItem("live_$idx", idx, centerText, true, 0, 0, 0L, false, effectiveTokens))
-                conveyorItems.add(HeroConveyorItem("live_${idx + 1}", idx + 1, nextPill, true, 1, 1, 0L, false, emptyList()))
+                measuredWidths.clear()
+                listOf(
+                    -2 to prev2Pill,
+                    -1 to prevPill,
+                    0 to centerText,
+                    1 to nextPill,
+                    2 to next2Pill,
+                ).forEach { (slot, text) ->
+                    if (slot == 0 || text.isNotBlank()) {
+                        conveyorItems.add(
+                            HeroConveyorItem(
+                                id = "live_${idx + slot}",
+                                lineIndex = idx + slot,
+                                text = text,
+                                isLive = true,
+                                targetSlot = slot,
+                                initialSlot = slot,
+                                staggerMs = 0L,
+                                isExiting = false,
+                                isNewlyInserted = false,
+                                tokens = if (slot == 0) effectiveTokens else emptyList(),
+                            ),
+                        )
+                    }
+                }
             } else {
                 val forward = idx > prevIdx
-                val updated = conveyorItems.mapNotNull { item ->
+                val updated = conveyorItems.map { item ->
                     if (item.isExiting) {
                         item
                     } else {
                         val nextSlot = if (forward) item.targetSlot - 1 else item.targetSlot + 1
-                        val exiting = nextSlot < -1 || nextSlot > 1
-                        val stagger = computeHeroConveyorStaggerMs(item.targetSlot, nextSlot, forward)
-                        val newTokens = if (nextSlot == 0) effectiveTokens else if (item.targetSlot == 0) item.tokens else emptyList()
+                        val exiting = nextSlot <= -3 || nextSlot >= 3
+                        val clampedTarget = nextSlot.coerceIn(-3, 3)
+                        val stagger = computeHeroConveyorStaggerMs(item.targetSlot, clampedTarget, forward)
+                        val newTokens = when {
+                            clampedTarget == 0 -> effectiveTokens
+                            item.targetSlot == 0 -> item.tokens
+                            else -> emptyList()
+                        }
                         item.copy(
-                            targetSlot = nextSlot,
+                            targetSlot = clampedTarget,
                             staggerMs = stagger,
                             isExiting = exiting,
+                            isNewlyInserted = false,
                             tokens = newTokens,
                         )
                     }
                 }.toMutableList()
-                val incomingSlot = if (forward) 1 else -1
-                val incomingStart = if (forward) 2 else -2
-                val incomingLine = if (forward) idx + 1 else idx - 1
-                val incomingText = if (forward) nextPill else prevPill
+                val incomingSlot = if (forward) 2 else -2
+                val incomingStart = if (forward) 3 else -3
+                val incomingLine = if (forward) idx + 2 else idx - 2
+                val incomingText = if (forward) next2Pill else prev2Pill
                 val incomingId = "live_$incomingLine"
-                if (updated.none { it.id == incomingId }) {
+                if (incomingText.isNotBlank() && updated.none { it.id == incomingId }) {
                     updated.add(
                         HeroConveyorItem(
                             id = incomingId,
@@ -704,6 +821,7 @@ fun FluentRibbonHeroArtwork(
                             initialSlot = incomingStart,
                             staggerMs = computeHeroConveyorStaggerMs(incomingStart, incomingSlot, forward),
                             isExiting = false,
+                            isNewlyInserted = true,
                             tokens = emptyList(),
                         ),
                     )
@@ -715,28 +833,8 @@ fun FluentRibbonHeroArtwork(
             lastLineIndex.value = idx
         }
 
-        val slotAnims = remember { mutableMapOf<String, Animatable<Float, *>>() }
-        val activeIds = conveyorItems.map { it.id }.toSet()
-        slotAnims.keys.retainAll(activeIds)
-        val liveAnims = conveyorItems.map { item ->
-            key(item.id) {
-                val anim = slotAnims.getOrPut(item.id) { Animatable(item.initialSlot.toFloat()) }
-                LaunchedEffect(item.targetSlot, item.staggerMs, item.isExiting) {
-                    if (item.staggerMs > 0L) delay(item.staggerMs)
-                    anim.animateTo(
-                        targetValue = item.targetSlot.toFloat(),
-                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
-                    )
-                    if (item.isExiting) {
-                        conveyorItems.removeAll { it.id == item.id }
-                        slotAnims.remove(item.id)
-                    }
-                }
-                item to anim
-            }
-        }
-
-        Box(
+        val density = LocalDensity.current
+        BoxWithConstraints(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxWidth()
@@ -744,129 +842,203 @@ fun FluentRibbonHeroArtwork(
                 .graphicsLayer { rotationZ = -11f },
             contentAlignment = Alignment.Center,
         ) {
-            Layout(
-                content = {
-                    liveAnims.forEach { (item, anim) ->
-                        val isCenterTarget = item.targetSlot == 0
-                        val hasTokens = item.isLive && isCenterTarget && item.tokens.isNotEmpty()
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = if (isCenterTarget) 244.dp else 210.dp)
-                                .graphicsLayer {
-                                    val s = anim.value
-                                    val edgeAlpha = (1f - ((abs(s) - 1f).coerceAtLeast(0f))).coerceIn(0f, 1f)
-                                    val focus = (1f - abs(s)).coerceIn(0f, 1f)
-                                    alpha = edgeAlpha
-                                    val sc = 0.94f + 0.08f * focus
-                                    scaleX = sc
-                                    scaleY = sc
-                                }
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        !item.isLive && isCenterTarget -> Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.16f)))
-                                        !item.isLive && item.targetSlot < 0 -> Brush.horizontalGradient(listOf(accentColor.copy(alpha = 0.50f), accentColor.copy(alpha = 0.50f)))
-                                        !item.isLive -> Brush.horizontalGradient(listOf(accentLight.copy(alpha = 0.42f), accentLight.copy(alpha = 0.42f)))
-                                        isCenterTarget -> Brush.horizontalGradient(
-                                            listOf(
-                                                accentColor.copy(alpha = 0.62f),
-                                                Color.White.copy(alpha = 0.24f),
-                                                accentLight.copy(alpha = 0.50f),
-                                            ),
-                                        )
-                                        item.targetSlot < 0 -> Brush.horizontalGradient(listOf(accentColor.copy(alpha = 0.30f), accentColor.copy(alpha = 0.30f)))
-                                        else -> Brush.horizontalGradient(listOf(accentLight.copy(alpha = 0.24f), accentLight.copy(alpha = 0.24f)))
-                                    },
-                                    CircleShape,
-                                )
-                                .border(
-                                    width = if (isCenterTarget) 0.9.dp else 0.75.dp,
-                                    color = Color.White.copy(alpha = if (item.isLive && isCenterTarget) 0.44f else if (isCenterTarget) 0.26f else 0.18f),
-                                    shape = CircleShape,
-                                )
-                                .padding(
-                                    horizontal = if (isCenterTarget) 12.dp else 10.dp,
-                                    vertical = if (isCenterTarget) 6.dp else 5.dp,
-                                ),
-                        ) {
-                            if (hasTokens) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    val fallbackTotal = item.tokens.size.coerceAtLeast(1)
-                                    val legacyProg = wordProgress
-                                    item.tokens.forEachIndexed { tokenIdx, token ->
-                                        FluentText(
-                                            text = token.text,
-                                            style = FluentTheme.typography.badge.copy(
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                            color = Color.White,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.graphicsLayer {
-                                                // Read VSync clock strictly inside graphicsLayer for zero recompositions.
-                                                val (liftDp, tokenAlpha) = if (liveLyric != null && liveLyric.tokens.isNotEmpty()) {
-                                                    computeHeroTokenMotion(clockMediaMs.doubleValue, token.beginMs, token.endMs)
-                                                } else {
-                                                    val startF = tokenIdx.toFloat() / fallbackTotal
-                                                    val endF = (tokenIdx + 1).toFloat() / fallbackTotal
-                                                    val local = ((legacyProg - startF) / (endF - startF).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
-                                                    val ease = local * local * (3f - 2f * local)
-                                                    (-3.2f * ease) to (0.54f + 0.46f * ease)
-                                                }
-                                                translationY = liftDp.dp.toPx()
-                                                alpha = tokenAlpha
-                                            },
-                                        )
-                                    }
-                                }
-                            } else {
-                                FluentText(
-                                    text = item.text.ifBlank { if (item.isLive) "···" else fallbackQuotes.getOrElse(1) { "" } },
-                                    style = FluentTheme.typography.badge.copy(
-                                        fontSize = if (isCenterTarget) 11.sp else 10.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = Color.White.copy(alpha = if (!item.isLive) 0.92f else if (isCenterTarget) 0.92f else 0.58f),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+            val viewportW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val gapPx = with(density) { 12.dp.toPx() }
+            val offscreenPadPx = with(density) { 64.dp.toPx() }
+            val estimatedWidthPx: (String) -> Float = { txt ->
+                val rawDp = (txt.length.coerceAtMost(24) * 11f + 24f).coerceIn(48f, 220f)
+                with(density) { rawDp.dp.toPx() }
+            }
+            val slotWidths = remember(conveyorItems.toList(), measuredWidths.toMap()) {
+                val map = LinkedHashMap<Int, Float>()
+                conveyorItems.forEach { item ->
+                    val w = measuredWidths[item.id]?.toFloat() ?: estimatedWidthPx(item.text)
+                    if (!item.isExiting || item.targetSlot == -3 || item.targetSlot == 3) {
+                        if (!map.containsKey(item.targetSlot) || !item.isExiting) {
+                            map[item.targetSlot] = w
                         }
-                    }
-                },
-            ) { measurables, constraints ->
-                val unbounded = Constraints(
-                    minWidth = 0,
-                    maxWidth = Constraints.Infinity,
-                    minHeight = 0,
-                    maxHeight = constraints.maxHeight,
-                )
-                val placeables = measurables.map { it.measure(unbounded) }
-                val gapPx = 12.dp.roundToPx()
-                val offscreenPadPx = 72.dp.toPx()
-                val viewportW = if (constraints.hasBoundedWidth) constraints.maxWidth else 360.dp.roundToPx()
-                val layoutH = (placeables.maxOfOrNull { it.height } ?: 32.dp.roundToPx()).coerceAtLeast(24.dp.roundToPx())
-                val centerIdx = liveAnims.indexOfFirst { it.first.targetSlot == 0 }
-                val centerW = if (centerIdx >= 0) placeables[centerIdx].width else 180.dp.roundToPx()
-                layout(viewportW, layoutH) {
-                    placeables.forEachIndexed { idx, placeable ->
-                        val s = liveAnims[idx].second.value.coerceIn(-2f, 2f)
-                        val x0 = (viewportW - placeable.width) * 0.5f
-                        val xNeg1 = (viewportW - centerW) * 0.5f - gapPx - placeable.width
-                        val xPos1 = (viewportW + centerW) * 0.5f + gapPx
-                        val xNeg2 = xNeg1 - placeable.width - gapPx - offscreenPadPx
-                        val xPos2 = xPos1 + placeable.width + gapPx + offscreenPadPx
-                        val x = when {
-                            s <= -1f -> xNeg1 + (xNeg2 - xNeg1) * (-1f - s)
-                            s < 0f -> x0 + (xNeg1 - x0) * (-s)
-                            s <= 1f -> x0 + (xPos1 - x0) * s
-                            else -> xPos1 + (xPos2 - xPos1) * (s - 1f)
-                        }
-                        placeable.placeRelative(x.roundToInt(), (layoutH - placeable.height) / 2)
                     }
                 }
+                map
+            }
+            val targetXs = remember(viewportW, gapPx, offscreenPadPx, slotWidths) {
+                computeHeroConveyorTargetXs(viewportW, gapPx, offscreenPadPx, slotWidths)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp),
+            ) {
+                conveyorItems.forEach { item ->
+                    key(item.id) {
+                        val w = measuredWidths[item.id]?.toFloat() ?: estimatedWidthPx(item.text)
+                        val targetX = targetXs[item.targetSlot]
+                            ?: if (item.targetSlot < 0) -w - offscreenPadPx else viewportW + offscreenPadPx
+                        val spawnX = if (item.initialSlot <= -3) {
+                            -w - offscreenPadPx
+                        } else if (item.initialSlot >= 3) {
+                            viewportW + offscreenPadPx
+                        } else {
+                            targetXs[item.initialSlot] ?: targetX
+                        }
+                        HeroConveyorPill(
+                            item = item,
+                            targetX = targetX,
+                            spawnX = spawnX,
+                            measuredWidthReady = measuredWidths.containsKey(item.id),
+                            accentColor = accentColor,
+                            accentLight = accentLight,
+                            clockMediaMs = clockMediaMs,
+                            hasLiveTokens = liveLyric != null && liveLyric.tokens.isNotEmpty(),
+                            legacyProgress = wordProgress,
+                            onMeasuredWidth = { width -> measuredWidths[item.id] = width },
+                            onExited = { id ->
+                                conveyorItems.removeAll { it.id == id }
+                                measuredWidths.remove(id)
+                            },
+                            modifier = Modifier.align(Alignment.CenterStart),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroConveyorPill(
+    item: HeroConveyorItem,
+    targetX: Float,
+    spawnX: Float,
+    measuredWidthReady: Boolean,
+    accentColor: Color,
+    accentLight: Color,
+    clockMediaMs: DoubleState,
+    hasLiveTokens: Boolean,
+    legacyProgress: Float,
+    onMeasuredWidth: (Int) -> Unit,
+    onExited: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val xAnim = remember { Animatable(spawnX) }
+    val focusAnim = remember { Animatable(if (item.initialSlot == 0) 1f else 0f) }
+    val alphaAnim = remember { Animatable(slotDepthAlpha(item.initialSlot)) }
+    val scaleAnim = remember { Animatable(slotDepthScale(item.initialSlot)) }
+    var hasPositioned by remember { mutableStateOf(false) }
+
+    LaunchedEffect(measuredWidthReady, targetX, item.targetSlot, item.staggerMs, item.isExiting) {
+        if (!measuredWidthReady) return@LaunchedEffect
+        if (!hasPositioned) {
+            xAnim.snapTo(if (item.isNewlyInserted) spawnX else targetX)
+            hasPositioned = true
+            if (!item.isNewlyInserted && !item.isExiting) {
+                focusAnim.snapTo(if (item.targetSlot == 0) 1f else 0f)
+                alphaAnim.snapTo(slotDepthAlpha(item.targetSlot))
+                scaleAnim.snapTo(slotDepthScale(item.targetSlot))
+                return@LaunchedEffect
+            }
+        }
+        if (item.staggerMs > 0L) delay(item.staggerMs)
+        val spec = tween<Float>(durationMillis = 340, easing = FastOutSlowInEasing)
+        val targetFocus = if (item.targetSlot == 0) 1f else 0f
+        val targetAlpha = slotDepthAlpha(item.targetSlot)
+        val targetScale = slotDepthScale(item.targetSlot)
+        val j1 = launch { xAnim.animateTo(targetX, spec) }
+        val j2 = launch { focusAnim.animateTo(targetFocus, spec) }
+        val j3 = launch { alphaAnim.animateTo(targetAlpha, spec) }
+        val j4 = launch { scaleAnim.animateTo(targetScale, spec) }
+        j1.join(); j2.join(); j3.join(); j4.join()
+        if (item.isExiting) {
+            onExited(item.id)
+        }
+    }
+
+    val sideBrush = when {
+        !item.isLive && item.targetSlot < 0 -> Brush.horizontalGradient(listOf(accentColor.copy(alpha = 0.44f), accentColor.copy(alpha = 0.44f)))
+        !item.isLive -> Brush.horizontalGradient(listOf(accentLight.copy(alpha = 0.36f), accentLight.copy(alpha = 0.36f)))
+        item.targetSlot < 0 -> Brush.horizontalGradient(listOf(accentColor.copy(alpha = 0.30f), accentColor.copy(alpha = 0.30f)))
+        else -> Brush.horizontalGradient(listOf(accentLight.copy(alpha = 0.24f), accentLight.copy(alpha = 0.24f)))
+    }
+    val centerBrush = if (item.isLive) {
+        Brush.horizontalGradient(
+            listOf(
+                accentColor.copy(alpha = 0.62f),
+                Color.White.copy(alpha = 0.24f),
+                accentLight.copy(alpha = 0.50f),
+            ),
+        )
+    } else {
+        Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.18f)))
+    }
+    val showTokens = item.isLive && item.tokens.isNotEmpty() && (item.targetSlot == 0 || focusAnim.value > 0.05f)
+
+    Box(
+        modifier = modifier
+            .wrapContentWidth(unbounded = true, align = Alignment.Start)
+            .widthIn(max = 224.dp)
+            .onSizeChanged { onMeasuredWidth(it.width) }
+            .graphicsLayer {
+                translationX = xAnim.value
+                alpha = alphaAnim.value
+                scaleX = scaleAnim.value
+                scaleY = scaleAnim.value
+            }
+            .clip(CircleShape)
+            .background(sideBrush, CircleShape)
+            .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Overlaid center highlight fades purely via focusAnim on GPU layer (zero premature color/width jump)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .graphicsLayer { alpha = focusAnim.value }
+                .background(centerBrush, CircleShape)
+                .border(0.9.dp, Color.White.copy(alpha = if (item.isLive) 0.44f else 0.28f), CircleShape),
+        )
+        Box(modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)) {
+            if (showTokens) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val fallbackTotal = item.tokens.size.coerceAtLeast(1)
+                    item.tokens.forEachIndexed { tokenIdx, token ->
+                        FluentText(
+                            text = token.text,
+                            style = FluentTheme.typography.badge.copy(
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.graphicsLayer {
+                                val (liftDp, tokenAlpha) = if (hasLiveTokens) {
+                                    computeHeroTokenMotion(clockMediaMs.value, token.beginMs, token.endMs)
+                                } else {
+                                    val startF = tokenIdx.toFloat() / fallbackTotal
+                                    val endF = (tokenIdx + 1).toFloat() / fallbackTotal
+                                    val local = ((legacyProgress - startF) / (endF - startF).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+                                    val inv = 1f - local
+                                    val ease = 1f - inv * inv * inv
+                                    (-1.6f * ease) to (0.54f + 0.46f * ease)
+                                }
+                                translationY = liftDp.dp.toPx()
+                                alpha = tokenAlpha
+                            },
+                        )
+                    }
+                }
+            } else {
+                FluentText(
+                    text = item.text,
+                    style = FluentTheme.typography.badge.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = Color.White.copy(alpha = if (item.isLive) 0.86f else 0.92f),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -881,6 +1053,7 @@ private data class HeroConveyorItem(
     val initialSlot: Int,
     val staggerMs: Long,
     val isExiting: Boolean,
+    val isNewlyInserted: Boolean,
     val tokens: List<HeroLyricToken>,
 )
 

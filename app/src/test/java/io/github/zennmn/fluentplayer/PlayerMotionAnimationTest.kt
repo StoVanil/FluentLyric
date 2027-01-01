@@ -9,6 +9,7 @@ import io.github.zennmn.fluentplayer.ui.components.MorphRect
 import io.github.zennmn.fluentplayer.ui.components.MotionCurvePreset
 import io.github.zennmn.fluentplayer.ui.components.computeHeroCollapseDelta
 import io.github.zennmn.fluentplayer.ui.components.computeHeroConveyorStaggerMs
+import io.github.zennmn.fluentplayer.ui.components.computeHeroConveyorTargetXs
 import io.github.zennmn.fluentplayer.ui.components.computeHeroHeaderCollapseMetrics
 import io.github.zennmn.fluentplayer.ui.components.computeHeroTitleHandoff
 import io.github.zennmn.fluentplayer.ui.components.computeHeroTokenMotion
@@ -474,29 +475,83 @@ class PlayerMotionAnimationTest {
 
     @Test
     fun heroConveyorStaggerAndTokenMotionFollowSpec() {
-        // Forward stagger: left exits -> center->left -> right->center -> new right enters
-        assertEquals(0L, computeHeroConveyorStaggerMs(fromSlot = -1, toSlot = -2, forward = true))
-        assertEquals(55L, computeHeroConveyorStaggerMs(fromSlot = 0, toSlot = -1, forward = true))
-        assertEquals(110L, computeHeroConveyorStaggerMs(fromSlot = 1, toSlot = 0, forward = true))
-        assertEquals(165L, computeHeroConveyorStaggerMs(fromSlot = 2, toSlot = 1, forward = true))
+        // 5-slot forward stagger: -2->-3 (0ms) .. 3->2 (175ms)
+        assertEquals(0L, computeHeroConveyorStaggerMs(fromSlot = -2, toSlot = -3, forward = true))
+        assertEquals(35L, computeHeroConveyorStaggerMs(fromSlot = -1, toSlot = -2, forward = true))
+        assertEquals(70L, computeHeroConveyorStaggerMs(fromSlot = 0, toSlot = -1, forward = true))
+        assertEquals(105L, computeHeroConveyorStaggerMs(fromSlot = 1, toSlot = 0, forward = true))
+        assertEquals(140L, computeHeroConveyorStaggerMs(fromSlot = 2, toSlot = 1, forward = true))
+        assertEquals(175L, computeHeroConveyorStaggerMs(fromSlot = 3, toSlot = 2, forward = true))
 
         // Backward stagger mirrors forward sequence
-        assertEquals(0L, computeHeroConveyorStaggerMs(fromSlot = 1, toSlot = 2, forward = false))
-        assertEquals(55L, computeHeroConveyorStaggerMs(fromSlot = 0, toSlot = 1, forward = false))
-        assertEquals(110L, computeHeroConveyorStaggerMs(fromSlot = -1, toSlot = 0, forward = false))
-        assertEquals(165L, computeHeroConveyorStaggerMs(fromSlot = -2, toSlot = -1, forward = false))
+        assertEquals(0L, computeHeroConveyorStaggerMs(fromSlot = 2, toSlot = 3, forward = false))
+        assertEquals(35L, computeHeroConveyorStaggerMs(fromSlot = 1, toSlot = 2, forward = false))
+        assertEquals(70L, computeHeroConveyorStaggerMs(fromSlot = 0, toSlot = 1, forward = false))
+        assertEquals(105L, computeHeroConveyorStaggerMs(fromSlot = -1, toSlot = 0, forward = false))
+        assertEquals(140L, computeHeroConveyorStaggerMs(fromSlot = -2, toSlot = -1, forward = false))
+        assertEquals(175L, computeHeroConveyorStaggerMs(fromSlot = -3, toSlot = -2, forward = false))
 
-        // Per-token discrete float & brightness curve
+        // Per-token discrete float (lowered to -1.6.dp) & snappy cubic ease-out curve
         val (lift0, alpha0) = computeHeroTokenMotion(mediaMs = 950.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
         assertEquals(0f, lift0, 1e-4f)
         assertEquals(0.54f, alpha0, 1e-4f)
 
-        val (liftMid, alphaMid) = computeHeroTokenMotion(mediaMs = 1100.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
-        assertTrue(liftMid < 0f && liftMid > -3.2f)
-        assertTrue(alphaMid > 0.54f && alphaMid < 1f)
+        val (liftEarly, alphaEarly) = computeHeroTokenMotion(mediaMs = 1040.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
+        assertTrue("Expected immediate fast-out lift at 40ms, got $liftEarly", liftEarly < -0.8f && liftEarly > -1.6f)
+        assertTrue(alphaEarly > 0.75f && alphaEarly < 1f)
 
-        val (liftEnd, alphaEnd) = computeHeroTokenMotion(mediaMs = 1250.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
-        assertEquals(-3.2f, liftEnd, 1e-4f)
+        val (liftEnd, alphaEnd) = computeHeroTokenMotion(mediaMs = 1200.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
+        assertEquals(-1.6f, liftEnd, 1e-4f)
         assertEquals(1f, alphaEnd, 1e-4f)
+    }
+
+    @Test
+    fun heroConveyorPixelLayoutPreventsOverlapAcrossWidthChanges() {
+        val viewportW = 390f
+        val gapPx = 12f
+        val offscreenPad = 64f
+
+        // 1. Short 5-slot lyrics fit completely inside viewport (both prev2 & next2 visible)
+        val shortWidths = mapOf(-2 to 56f, -1 to 56f, 0 to 56f, 1 to 56f, 2 to 56f)
+        val shortXs = computeHeroConveyorTargetXs(viewportW, gapPx, offscreenPad, shortWidths)
+        assertEquals((viewportW - 56f) * 0.5f, shortXs.getValue(0), 1e-3f)
+        assertTrue("prev2 must be visible on screen", shortXs.getValue(-2) >= 0f)
+        assertTrue("next2 must be visible on screen", shortXs.getValue(2) + 56f <= viewportW)
+
+        // 2. Mixed long/short transition (220px center -> 56px center) stays strictly non-overlapping
+        val beforeWidths = mapOf(-2 to 72f, -1 to 96f, 0 to 220f, 1 to 56f, 2 to 180f)
+        val afterWidths = mapOf(-3 to 72f, -2 to 96f, -1 to 220f, 0 to 56f, 1 to 180f, 2 to 88f, 3 to 88f)
+        val beforeXs = computeHeroConveyorTargetXs(viewportW, gapPx, offscreenPad, beforeWidths)
+        val afterXs = computeHeroConveyorTargetXs(viewportW, gapPx, offscreenPad, afterWidths)
+
+        fun easeFastOutSlowIn(t: Float): Float {
+            val u = t.coerceIn(0f, 1f)
+            return u * u * (3f - 2f * u)
+        }
+        val durationMs = 340f
+        // Ordered pills from left to right: id = -2, -1, 0, 1, 2
+        val pills = listOf(
+            Triple(-2, beforeWidths.getValue(-2), computeHeroConveyorStaggerMs(-2, -3, true)),
+            Triple(-1, beforeWidths.getValue(-1), computeHeroConveyorStaggerMs(-1, -2, true)),
+            Triple(0, beforeWidths.getValue(0), computeHeroConveyorStaggerMs(0, -1, true)),
+            Triple(1, beforeWidths.getValue(1), computeHeroConveyorStaggerMs(1, 0, true)),
+            Triple(2, beforeWidths.getValue(2), computeHeroConveyorStaggerMs(2, 1, true)),
+        )
+        for (tMs in 0..515 step 10) {
+            val positions = pills.map { (origSlot, w, stagger) ->
+                val startX = beforeXs.getValue(origSlot)
+                val endX = afterXs.getValue(origSlot - 1)
+                val prog = easeFastOutSlowIn((tMs - stagger) / durationMs)
+                val x = startX + (endX - startX) * prog
+                x to (x + w)
+            }
+            for (i in 0 until positions.lastIndex) {
+                val gap = positions[i + 1].first - positions[i].second
+                assertTrue(
+                    "Overlap detected at t=${tMs}ms between pill $i and ${i + 1}: gap=$gap",
+                    gap >= gapPx - 0.5f,
+                )
+            }
+        }
     }
 }

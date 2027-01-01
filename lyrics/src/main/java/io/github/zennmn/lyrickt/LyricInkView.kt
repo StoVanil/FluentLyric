@@ -35,9 +35,9 @@ import androidx.annotation.RequiresApi
 import java.text.Bidi
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
-import kotlin.math.sin
 
 /**
  * Resolves the effective Android Typeface weight (100..1000) from a base style weight
@@ -313,7 +313,7 @@ internal class LyricInkView(
 
     fun setWordAnimationOptions(sweepEnabled: Boolean, floatEnabled: Boolean) {
         if (wordSweepEnabled == sweepEnabled && wordFloatEnabled == floatEnabled) return
-        val needsRebuild = (wordFloatEnabled != floatEnabled) || (floatEnabled && wordSweepEnabled != sweepEnabled)
+        val needsRebuild = wordFloatEnabled != floatEnabled
         wordSweepEnabled = sweepEnabled
         wordFloatEnabled = floatEnabled
         if (needsRebuild) {
@@ -1785,11 +1785,7 @@ internal class LyricInkView(
                 }
                 glyphPath.computeBounds(glyphBounds, true)
                 val animated = token.isTimed && floating
-                val shadowRadius = when {
-                    emphasis != null -> emphasis.timing.blur * .3f * block.paint.textSize
-                    animated && wordSweepEnabled -> 0.18f * block.paint.textSize
-                    else -> 0f
-                }
+                val shadowRadius = (emphasis?.timing?.blur ?: 0f) * .3f * block.paint.textSize
                 val ink = glyphInk.get(
                     text, at, end, rtl, block.paint, glyphBounds.left, glyphBounds.width(),
                     band.top, band.bottom, band.baseline, shadowRadius,
@@ -2232,8 +2228,8 @@ internal class LyricInkView(
         val darkRgb = if (block.pronunciation) blendColors.annotationRgb else blendColors.inactiveRgb
         val scaledBrightAlpha = (palette.bright * blendColors.activeAlphaScale).roundToInt().coerceIn(0, 255)
         val scaledDarkAlpha = (palette.dark * blendColors.inactiveAlphaScale).roundToInt().coerceIn(0, 255)
-        val useDiscreteUnitLightUp = wordFloatEnabled && animated
-        val useLinearSweepMask = wordSweepEnabled && !useDiscreteUnitLightUp
+        val useLinearSweepMask = wordSweepEnabled
+        val useDiscreteUnitLightUp = wordFloatEnabled && !wordSweepEnabled && animated
         val effectiveSample = if (useLinearSweepMask) sample else null
         val fallbackAlpha = if (active) scaledBrightAlpha else scaledDarkAlpha
         val textureAlpha = if (useLinearSweepMask) {
@@ -2250,9 +2246,7 @@ internal class LyricInkView(
         // The resting copy in AMLL has no shadow. Giving the glow its resting
         // alpha would keep a visible halo right up to the end of the fade.
         val glowAlpha = when {
-            !animated || !wordSweepEnabled || palette.maskBright == 0 -> 0
-            !useLinearSweepMask -> palette.maskBright
-            band.glyphs.first().emphasis == null -> 0
+            !animated || !wordSweepEnabled || band.glyphs.first().emphasis == null || palette.maskBright == 0 -> 0
             palette.dim == 0 -> {
                 glowPaint.color = argbWithAlpha(blendColors.glowRgb, 255)
                 glowPaint.shader = if (gradient != null && blendColors.glowRgb == brightRgb && brightRgb == darkRgb) gradient else null
@@ -2292,24 +2286,29 @@ internal class LyricInkView(
             } else null
             val sampleTime = if (retirement == null) ordinaryTime else minOf(ordinaryTime, glyph.liftEnd) - returningFor
             val lift = if (emphasis == null && animationEnabled) {
-                // Only the animation named float-word is reversed by the AMLL line on disable.
                 if (sampleTime > glyph.liftStart) {
                     if (retirement != null) hasRetiringMotion = true
-                    if (sampleTime <= glyph.liftEnd + 80.0) hasActiveFloatMotion = true
-                    val rawLift = AmllWordMotion.normalFloatYEm(sampleTime, glyph.liftStart, glyph.liftDuration, block.backing)
-                    val ramp = ((sampleTime - glyph.liftStart) / 95.0).toFloat().coerceIn(0f, 1f)
-                    val smoothRamp = ramp * ramp * (3f - 2f * ramp)
-                    rawLift * smoothRamp
+                    if (useDiscreteUnitLightUp) {
+                        val floatMs = glyph.liftDuration.coerceIn(140.0, 320.0)
+                        val floatP = ((sampleTime - glyph.liftStart) / floatMs).toFloat().coerceIn(0f, 1f)
+                        if (sampleTime <= glyph.liftStart + floatMs + 120.0) hasActiveFloatMotion = true
+                        val easeOut = 1f - (1f - floatP).toDouble().pow(2.2).toFloat()
+                        val amplitude = if (block.backing) 0.10f else 0.05f
+                        -amplitude * easeOut
+                    } else {
+                        if (sampleTime <= glyph.liftEnd + 80.0) hasActiveFloatMotion = true
+                        AmllWordMotion.normalFloatYEm(sampleTime, glyph.liftStart, glyph.liftDuration, block.backing)
+                    }
                 } else 0f
             } else 0f
             val scale = emphasisFrame?.scale ?: 1f
             val shiftX = if (emphasisFrame == null) 0f else
                 (glyph.x + glyph.width / 2f) * (1f - scale) + em * emphasisFrame.translateXEm * scale
-            val wordFloatBoost = if (block.backing) 1.25f else 1.65f
+            val wordFloatBoost = if (block.backing) 0.72f else 0.92f
             val shiftY = if (emphasisFrame == null) em * lift * wordFloatBoost else
-                pivotY * (1f - scale) + em * (emphasisFrame.floatYEm * 1.25f + emphasisFrame.translateYEm * scale)
+                pivotY * (1f - scale) + em * (emphasisFrame.floatYEm * 0.85f + emphasisFrame.translateYEm * scale * 0.85f)
             if (useDiscreteUnitLightUp) {
-                val riseMs = glyph.liftDuration.coerceIn(110.0, 260.0)
+                val riseMs = glyph.liftDuration.coerceIn(65.0, 140.0)
                 val rawP = if (glyph.animated) {
                     ((sampleTime - glyph.liftStart) / riseMs).toFloat().coerceIn(0f, 1f)
                 } else if (active) {
@@ -2317,8 +2316,9 @@ internal class LyricInkView(
                 } else {
                     0f
                 }
-                val unitEase = rawP * rawP * (3f - 2f * rawP)
-                if (glyph.animated && sampleTime >= glyph.liftStart && sampleTime <= glyph.liftStart + riseMs + 120.0) {
+                val invP = 1f - rawP
+                val unitEase = 1f - invP * invP * invP
+                if (glyph.animated && sampleTime >= glyph.liftStart && sampleTime <= glyph.liftStart + riseMs + 100.0) {
                     hasActiveFloatMotion = true
                 }
                 if (retirement != null && sampleTime > glyph.liftStart - 80.0) {
@@ -2327,26 +2327,6 @@ internal class LyricInkView(
                 if (emphasisFrame != null && glowAlpha != 0) {
                     glyph.ink.drawHalo(canvas, glowPaint, glowAlpha, emphasisFrame.glowAlpha,
                         em * emphasisFrame.glowRadiusEm, scale, shiftX, shiftY, retainTexture = keepGlyphTextures)
-                } else if (wordSweepEnabled && glowAlpha != 0) {
-                    val glowPulse = sin(unitEase * Math.PI).toFloat().coerceIn(0f, 1f)
-                    val glowStrength = (glowPulse * 0.85f + unitEase * 0.25f).coerceIn(0f, 1f)
-                    if (glowStrength > 0.02f) {
-                        glowPaint.shader = null
-                        glowPaint.color = argbWithAlpha(blendColors.glowRgb, 255)
-                        glyph.ink.drawHalo(
-                            canvas,
-                            glowPaint,
-                            glowAlpha,
-                            glowStrength * 0.72f,
-                            em * (0.14f + 0.06f * glowPulse),
-                            scale,
-                            shiftX,
-                            shiftY,
-                            retainTexture = keepGlyphTextures,
-                        )
-                    } else {
-                        glyph.ink.releaseHalo()
-                    }
                 } else {
                     glyph.ink.releaseHalo()
                 }
