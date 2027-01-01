@@ -2195,3 +2195,81 @@ fun FluentPlaylistTrackArchiveSheet(
         }
     }
 }
+
+@Composable
+fun FluentPluginSettingsSheet(
+    plugin: io.github.zennmn.fluentplayer.core.source.ScriptSourceRecord?,
+    onSave: (String, Map<String, String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = FluentTheme.colors
+    if (plugin == null) return
+    val schemaItems = remember(plugin.id, plugin.settingsSchemaJson) {
+        runCatching {
+            val arr = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }
+                .parseToJsonElement(plugin.settingsSchemaJson) as? kotlinx.serialization.json.JsonArray
+            arr?.mapNotNull { el ->
+                val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                val key = (o["key"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: return@mapNotNull null
+                val label = (o["label"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: key
+                val help = (o["help"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                Triple(key, label, help)
+            }.orEmpty()
+        }.getOrDefault(emptyList())
+    }
+    var draftValues by remember(plugin.id, plugin.settingsValues) {
+        mutableStateOf(plugin.settingsValues)
+    }
+
+    FluentBottomSheet(
+        visible = true,
+        onDismiss = onDismiss,
+        title = "${plugin.name} · 设置",
+        icon = FluentIcons.Settings,
+        headerAction = {
+            FluentAccentButton(
+                onClick = {
+                    onSave(plugin.id, draftValues)
+                    onDismiss()
+                },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                FluentText("保存", style = FluentTheme.typography.caption, color = colors.onAccent)
+            }
+        },
+    ) {
+        if (schemaItems.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                FluentText("该插件未声明可配置参数。", style = FluentTheme.typography.caption, color = colors.textSecondary)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
+                items(schemaItems, key = { it.first }) { (key, label, help) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FluentText(label, style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+                        if (help.isNotBlank()) {
+                            FluentText(help, style = FluentTheme.typography.badge, color = colors.textSecondary)
+                        }
+                        FluentTextField(
+                            value = draftValues[key].orEmpty(),
+                            onValueChange = { v -> draftValues = draftValues + (key to v) },
+                            placeholder = key,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

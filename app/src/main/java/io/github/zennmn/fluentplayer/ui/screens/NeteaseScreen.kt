@@ -141,6 +141,7 @@ fun NeteaseScreen(
     onOpenStats: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
     onOpenArchive: () -> Unit = {},
+    onOpenSongRecognition: () -> Unit = {},
     onRequestDownload: (NcmSong) -> Unit = {},
     heroBannerBitmap: Bitmap? = null,
     onOpenDrawer: (() -> Unit)? = null,
@@ -364,7 +365,79 @@ fun NeteaseScreen(
                 }
 
                 1 -> {
-                    when (state.ncmSearchType) {
+                    val activePluginId = state.activeSearchSourceId
+                    if (activePluginId != "netease") {
+                        when {
+                            state.isSearchingScript -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(top = headerTopPad, bottom = listBottomPad, start = hPad, end = hPad),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    EmptyStateCard(
+                                        title = "正在通过插件搜索...",
+                                        subtitle = "请稍候，QuickJS 隔离沙箱正在查询音源",
+                                    )
+                                }
+                            }
+                            state.scriptSearchResults.isEmpty() -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(top = headerTopPad, bottom = listBottomPad, start = hPad, end = hPad),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    EmptyStateCard(
+                                        title = state.scriptSearchError ?: "搜索插件曲库",
+                                        subtitle = "输入关键词后点击搜索，结果可直接播放并尝试加载歌词",
+                                    )
+                                }
+                            }
+                            else -> {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(start = hPad, end = hPad, top = headerTopPad, bottom = listBottomPad),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    itemsIndexed(
+                                        state.scriptSearchResults,
+                                        key = { idx, t -> "plg_${t.sourceId}_${t.remoteId}_$idx" },
+                                    ) { _, st ->
+                                        FluentCard(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            onClick = {
+                                                viewModel.playScriptSourceTrack(st)
+                                                onSongStarted()
+                                            },
+                                            contentPadding = PaddingValues(10.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            ) {
+                                                NcmArtworkThumbnail(url = st.artworkUrl, size = 44.dp, cornerRadius = 6.dp)
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    FluentText(st.title, style = FluentTheme.typography.bodyStrong, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    FluentText(
+                                                        listOfNotNull(st.artist.ifBlank { null }, st.album.ifBlank { null }).joinToString(" · ").ifBlank { "插件音源" },
+                                                        style = FluentTheme.typography.caption,
+                                                        color = colors.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                                if (st.durationMs > 0L) {
+                                                    FluentText(formatTime(st.durationMs), style = FluentTheme.typography.badge, color = colors.textTertiary)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else when (state.ncmSearchType) {
                         NcmSearchType.SONG -> {
                             if (state.ncmSearchResults.isEmpty()) {
                                 Box(
@@ -694,14 +767,16 @@ fun NeteaseScreen(
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            FluentText(
-                                text = headerPlaylist.name,
-                                style = FluentTheme.typography.subtitle,
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.longPressCopy(text = headerPlaylist.name, label = "歌单名"),
-                            )
+                            if (!useMobileHeroHeader) {
+                                FluentText(
+                                    text = headerPlaylist.name,
+                                    style = FluentTheme.typography.subtitle,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.longPressCopy(text = headerPlaylist.name, label = "歌单名"),
+                                )
+                            }
                             val headerArchivedIds = remember(state.archivedTracks, headerPlaylist.id) {
                                 ArchiveStore.archivedNcmIdsForPlaylist(state.archivedTracks, headerPlaylist.id)
                             }
@@ -890,6 +965,24 @@ fun NeteaseScreen(
 
                     if (subTab == 1) {
                         Spacer(Modifier.height(8.dp))
+                        val enabledPlugins = remember(state.scriptSources) {
+                            state.scriptSources.filter { it.enabled }
+                        }
+                        if (enabledPlugins.isNotEmpty()) {
+                            val sourceIds = listOf("netease") + enabledPlugins.map { it.id }
+                            val sourceLabels = listOf("网易云") + enabledPlugins.map { it.name.take(8) }
+                            FluentPivotTabs(
+                                tabs = sourceLabels,
+                                selectedIndex = sourceIds.indexOf(state.activeSearchSourceId).coerceAtLeast(0),
+                                onSelect = { idx -> viewModel.setActiveSearchSource(sourceIds[idx], searchQuery) },
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        val isPluginActive = state.activeSearchSourceId != "netease" && enabledPlugins.any { it.id == state.activeSearchSourceId }
+                        val triggerSearch: () -> Unit = {
+                            if (isPluginActive) viewModel.searchScriptSource(state.activeSearchSourceId, searchQuery)
+                            else viewModel.searchNcm(searchQuery, state.ncmSearchType)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -898,29 +991,31 @@ fun NeteaseScreen(
                             FluentTextField(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it },
-                                placeholder = "搜索网易云单曲、专辑、歌手或歌单...",
-                                onSearch = { viewModel.searchNcm(searchQuery, state.ncmSearchType) },
+                                placeholder = if (isPluginActive) "搜索插件音源单曲..." else "搜索网易云单曲、专辑、歌手或歌单...",
+                                onSearch = triggerSearch,
                                 modifier = Modifier.weight(1f),
                             )
                             FluentAccentButton(
-                                onClick = { viewModel.searchNcm(searchQuery, state.ncmSearchType) },
-                                enabled = !state.ncmIsSearching && searchQuery.isNotBlank(),
+                                onClick = triggerSearch,
+                                enabled = !(if (isPluginActive) state.isSearchingScript else state.ncmIsSearching) && searchQuery.isNotBlank(),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
                             ) {
                                 FluentText(
-                                    text = if (state.ncmIsSearching) "搜索中" else "搜索",
+                                    text = if (if (isPluginActive) state.isSearchingScript else state.ncmIsSearching) "搜索中" else "搜索",
                                     style = FluentTheme.typography.bodyStrong,
                                     color = colors.onAccent,
                                 )
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        val searchTypes = NcmSearchType.entries
-                        FluentPivotTabs(
-                            tabs = searchTypes.map { it.label },
-                            selectedIndex = searchTypes.indexOf(state.ncmSearchType).coerceAtLeast(0),
-                            onSelect = { idx -> viewModel.setNcmSearchType(searchTypes[idx], searchQuery) },
-                        )
+                        if (!isPluginActive) {
+                            Spacer(Modifier.height(6.dp))
+                            val searchTypes = NcmSearchType.entries
+                            FluentPivotTabs(
+                                tabs = searchTypes.map { it.label },
+                                selectedIndex = searchTypes.indexOf(state.ncmSearchType).coerceAtLeast(0),
+                                onSelect = { idx -> viewModel.setNcmSearchType(searchTypes[idx], searchQuery) },
+                            )
+                        }
                     }
                     Spacer(Modifier.height(10.dp))
                     }
@@ -944,7 +1039,7 @@ fun NeteaseScreen(
             val ncmChildTitle = when {
                 activeArtist != null -> activeArtist.artist.name
                 activeAlbum != null -> activeAlbum.album.name
-                selectedPlaylist != null -> selectedPlaylist.name
+                selectedPlaylist != null -> "歌单"
                 subTab == 1 -> "搜索"
                 subTab == 2 -> "我的歌单"
                 else -> "推荐"
@@ -1064,21 +1159,15 @@ fun NeteaseScreen(
                         }
                     },
                     trailingActions = {
-                        if (state.ncmAccount == null) {
-                            FluentAccentButton(
-                                onClick = onOpenLogin,
-                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
-                            ) {
-                                FluentText("登录", style = FluentTheme.typography.caption, color = colors.onAccent)
-                            }
-                        } else {
-                            FluentBadge(
-                                text = state.ncmAccount.nickname.take(6),
-                                containerColor = if (state.heroTitleBarEnabled && !inDetail && activeHeroCollapse < 0.55f) Color.White.copy(alpha = 0.22f) else colors.controlFill,
-                                contentColor = if (state.heroTitleBarEnabled && !inDetail && activeHeroCollapse < 0.55f) Color.White else colors.textPrimary,
-                                modifier = Modifier.clickable { viewModel.openNcmUser(state.ncmAccount.uid) },
-                            )
-                        }
+                        NeteaseActionAvatarCapsule(
+                            account = state.ncmAccount,
+                            onDarkBackdrop = state.heroTitleBarEnabled && !inDetail && activeHeroCollapse < 0.55f,
+                            onRecognizeClick = onOpenSongRecognition,
+                            onAvatarClick = {
+                                if (state.ncmAccount != null) viewModel.openNcmUser(state.ncmAccount.uid)
+                                else onOpenLogin()
+                            },
+                        )
                     },
                     bottomBarContent = ncmHeaderBottomContent,
                 )
@@ -1129,22 +1218,15 @@ fun NeteaseScreen(
                                 contentColor = colors.accent,
                             )
                             Spacer(Modifier.weight(1f))
-                            if (state.ncmAccount != null) {
-                                FluentBadge(
-                                    text = if (state.ncmAccount.isVip) "${state.ncmAccount.nickname} · VIP" else state.ncmAccount.nickname,
-                                    containerColor = colors.controlFillHover.copy(alpha = if (colors.isDark) 0.14f else 0.9f),
-                                    contentColor = colors.textPrimary,
-                                    borderColor = colors.controlStroke,
-                                    modifier = Modifier.clickable { viewModel.openNcmUser(state.ncmAccount.uid) },
-                                )
-                            } else {
-                                FluentAccentButton(
-                                    onClick = onOpenLogin,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                                ) {
-                                    FluentText("登录", style = FluentTheme.typography.bodyStrong, color = colors.onAccent)
-                                }
-                            }
+                            NeteaseActionAvatarCapsule(
+                                account = state.ncmAccount,
+                                onDarkBackdrop = colors.isDark,
+                                onRecognizeClick = onOpenSongRecognition,
+                                onAvatarClick = {
+                                    if (state.ncmAccount != null) viewModel.openNcmUser(state.ncmAccount.uid)
+                                    else onOpenLogin()
+                                },
+                            )
                         }
                         Spacer(Modifier.height(10.dp))
                         ncmHeaderBottomContent()
@@ -1219,6 +1301,7 @@ private fun NcmPlaylistCollection(
                     onSwipeLeft = { onArchivePlaylist?.invoke(pl, index) },
                     isArchiveStyle = true,
                     cornerRadius = 10.dp,
+                    cardDeckCutStyle = true,
                     modifier = animMod,
                 ) {
                     NcmPlaylistCard(
@@ -1349,6 +1432,7 @@ private fun NcmSongList(
                             onSwipeLeft = { onSwipeRemove?.invoke(song) },
                             isArchiveStyle = true,
                             cornerRadius = 10.dp,
+                            cardDeckCutStyle = true,
                             modifier = animMod,
                         ) {
                             NcmSongGridCard(
@@ -1988,6 +2072,70 @@ private fun PlaylistLoadingSkeletonList(
 }
 
 @Composable
+private fun NeteaseActionAvatarCapsule(
+    account: io.github.zennmn.fluentplayer.core.ncm.NcmAccount?,
+    onDarkBackdrop: Boolean,
+    onRecognizeClick: () -> Unit,
+    onAvatarClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FluentTheme.colors
+    val pillBg = if (onDarkBackdrop || colors.isDark) Color(0xDC1C1E22) else colors.controlFill.copy(alpha = 0.95f)
+    val pillStroke = if (onDarkBackdrop || colors.isDark) Color.White.copy(alpha = 0.16f) else colors.controlStroke
+    val iconTint = if (onDarkBackdrop || colors.isDark) Color.White else colors.textPrimary
+
+    Row(
+        modifier = modifier
+            .height(34.dp)
+            .clip(CircleShape)
+            .background(pillBg, CircleShape)
+            .border(1.dp, pillStroke, CircleShape)
+            .padding(start = 5.dp, end = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onRecognizeClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            FluentIcon(
+                imageVector = FluentIcons.SongRecognize,
+                contentDescription = "听歌识曲",
+                tint = iconTint,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(if (account != null) colors.accentContainer else Color.White.copy(alpha = 0.14f))
+                .border(0.8.dp, pillStroke, CircleShape)
+                .clickable(onClick = onAvatarClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (account != null && account.avatarUrl.isNotBlank()) {
+                NcmArtworkThumbnail(
+                    url = account.avatarUrl,
+                    size = 28.dp,
+                    cornerRadius = 14.dp,
+                    lowRes = true,
+                )
+            } else {
+                FluentText(
+                    text = account?.nickname?.take(1) ?: "登",
+                    style = FluentTheme.typography.badge,
+                    color = if (account != null) colors.accent else iconTint,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun NeteasePullToRefreshContainer(
     isRefreshing: Boolean,
     canPullToRefresh: () -> Boolean,
@@ -1996,136 +2144,12 @@ private fun NeteasePullToRefreshContainer(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val colors = FluentTheme.colors
-    val density = LocalDensity.current
-    val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
-    val triggerPx = with(density) { 68.dp.toPx() }
-    val maxPullPx = with(density) { 116.dp.toPx() }
-    val holdPx = with(density) { 52.dp.toPx() }
-    val pullOffset = remember { Animatable(0f) }
-    var userTriggeredRefresh by remember { mutableStateOf(false) }
-    var crossedThreshold by remember { mutableStateOf(false) }
-
-    val latestCanPull = androidx.compose.runtime.rememberUpdatedState(canPullToRefresh)
-    val latestOnRefresh = androidx.compose.runtime.rememberUpdatedState(onRefresh)
-
-    LaunchedEffect(isRefreshing, userTriggeredRefresh) {
-        if (!isRefreshing && userTriggeredRefresh) {
-            userTriggeredRefresh = false
-            crossedThreshold = false
-            pullOffset.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-        }
-    }
-
-    val pullConnection = remember(triggerPx, maxPullPx, holdPx) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y < 0f && pullOffset.value > 0f && !userTriggeredRefresh) {
-                    val cur = pullOffset.value
-                    val next = (cur + available.y).coerceAtLeast(0f)
-                    val consumedY = next - cur
-                    if (next < triggerPx) crossedThreshold = false
-                    scope.launch { pullOffset.snapTo(next) }
-                    return Offset(0f, consumedY)
-                }
-                return Offset.Zero
-            }
-
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f && !userTriggeredRefresh && latestCanPull.value()) {
-                    val delta = available.y * 0.48f
-                    val next = (pullOffset.value + delta).coerceIn(0f, maxPullPx)
-                    if (next >= triggerPx && !crossedThreshold) {
-                        crossedThreshold = true
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    } else if (next < triggerPx) {
-                        crossedThreshold = false
-                    }
-                    scope.launch { pullOffset.snapTo(next) }
-                    return Offset(0f, available.y)
-                }
-                return Offset.Zero
-            }
-
-            override suspend fun onPreFling(available: Velocity): Velocity {
-                if (!userTriggeredRefresh && pullOffset.value > 0f) {
-                    if (pullOffset.value >= triggerPx) {
-                        userTriggeredRefresh = true
-                        latestOnRefresh.value()
-                        pullOffset.animateTo(holdPx, spring(dampingRatio = 0.85f, stiffness = 420f))
-                    } else {
-                        crossedThreshold = false
-                        pullOffset.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                    }
-                    return Velocity.Zero
-                }
-                return Velocity.Zero
-            }
-        }
-    }
-
-    val spinTransition = rememberInfiniteTransition(label = "ncmPullRefreshSpin")
-    val infiniteAngle by spinTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ncmPullRefreshAngle",
+    io.github.zennmn.fluentplayer.ui.components.FluentUnifiedPullToRefreshContainer(
+        isRefreshing = isRefreshing,
+        canPullToRefresh = canPullToRefresh,
+        indicatorTopPad = indicatorTopPad,
+        onRefresh = onRefresh,
+        modifier = modifier,
+        content = content,
     )
-
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .nestedScroll(pullConnection),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { translationY = pullOffset.value * 0.55f },
-        ) {
-            content()
-        }
-
-        if (pullOffset.value > 1f || userTriggeredRefresh) {
-            val progress = (pullOffset.value / triggerPx).coerceIn(0f, 1f)
-            val label = when {
-                userTriggeredRefresh -> "正在刷新推荐..."
-                pullOffset.value >= triggerPx -> "松手刷新推荐"
-                else -> "下拉刷新"
-            }
-            val iconAngle = if (userTriggeredRefresh) infiniteAngle else progress * 260f
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = indicatorTopPad + 4.dp)
-                    .graphicsLayer {
-                        alpha = (pullOffset.value / (triggerPx * 0.45f)).coerceIn(0f, 1f)
-                        translationY = (pullOffset.value * 0.25f) - 10.dp.toPx()
-                    }
-                    .clip(CircleShape)
-                    .background(colors.cardFill.copy(alpha = 0.94f), CircleShape)
-                    .border(1.dp, colors.cardStroke, CircleShape)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                FluentIcon(
-                    imageVector = FluentIcons.Refresh,
-                    contentDescription = null,
-                    tint = if (userTriggeredRefresh || pullOffset.value >= triggerPx) colors.accent else colors.textSecondary,
-                    modifier = Modifier
-                        .size(14.dp)
-                        .graphicsLayer { rotationZ = iconAngle },
-                )
-                FluentText(
-                    text = label,
-                    style = FluentTheme.typography.badge,
-                    color = colors.textPrimary,
-                )
-            }
-        }
-    }
 }

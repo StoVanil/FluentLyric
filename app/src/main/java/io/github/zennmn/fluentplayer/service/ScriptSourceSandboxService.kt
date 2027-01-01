@@ -39,6 +39,9 @@ class ScriptSourceSandboxService : Service() {
                 val headerKeys = b.getStringArrayList(KEY_HEADER_KEYS).orEmpty()
                 val headerVals = b.getStringArrayList(KEY_HEADER_VALS).orEmpty()
                 val headers = headerKeys.zip(headerVals).toMap()
+                val settingKeys = b.getStringArrayList(KEY_SETTING_KEYS).orEmpty()
+                val settingVals = b.getStringArrayList(KEY_SETTING_VALS).orEmpty()
+                val settingsValues = settingKeys.zip(settingVals).toMap()
                 val record = ScriptSourceRecord(
                     id = b.getString(KEY_ID).orEmpty(),
                     name = b.getString(KEY_NAME).orEmpty(),
@@ -47,6 +50,7 @@ class ScriptSourceSandboxService : Service() {
                     sha256 = b.getString(KEY_SHA256).orEmpty(),
                     allowedDomains = b.getStringArrayList(KEY_DOMAINS).orEmpty(),
                     requestHeaders = headers,
+                    settingsValues = settingsValues,
                 )
                 val track = SourceTrack(
                     sourceId = record.id,
@@ -89,6 +93,7 @@ class ScriptSourceSandboxService : Service() {
                                                     put("title", t.title)
                                                     put("artist", t.artist)
                                                     put("album", t.album)
+                                                    put("artworkUrl", t.artworkUrl)
                                                     put("durationMs", t.durationMs)
                                                 },
                                             )
@@ -143,6 +148,8 @@ class ScriptSourceSandboxService : Service() {
         const val KEY_DOMAINS = "domains"
         const val KEY_HEADER_KEYS = "header_keys"
         const val KEY_HEADER_VALS = "header_vals"
+        const val KEY_SETTING_KEYS = "setting_keys"
+        const val KEY_SETTING_VALS = "setting_vals"
         const val KEY_QUALITY = "quality"
         const val KEY_QUERY = "query"
         const val KEY_LIMIT = "limit"

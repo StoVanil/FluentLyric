@@ -1,5 +1,11 @@
 package io.github.zennmn.fluentplayer.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,9 +37,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import io.github.zennmn.fluentplayer.core.ncm.SongRecognitionResult
 import io.github.zennmn.fluentplayer.core.ActiveDownloadTask
 import io.github.zennmn.fluentplayer.core.DownloadStatus
 import io.github.zennmn.fluentplayer.core.DownloadedSongRecord
@@ -352,39 +363,31 @@ fun FluentListeningStatsSheet(
     loadingNcm: Boolean,
     hasNcmAccount: Boolean,
     onPlayNcmSong: (NcmSong) -> Unit,
-    onClearLocal: () -> Unit,
+    onClearLocal: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val colors = FluentTheme.colors
-    var tab by remember { mutableIntStateOf(0) }
-    val tabs = if (hasNcmAccount) listOf("本地统计", "本周排行", "历史排行") else listOf("本地统计")
+    var pageTab by remember { mutableIntStateOf(0) } // 0 = 本地, 1 = 在线
+    var onlinePeriodTab by remember { mutableIntStateOf(0) } // 0 = 本周排行, 1 = 历史排行
 
     FluentBottomSheet(
         visible = visible,
         onDismiss = onDismiss,
         title = "听歌统计",
-        subtitle = "本地累计 ${formatDurationHours(localStats.totalDurationMs)} · ${localStats.totalPlayCount} 次播放",
-        headerAction = {
-            if (tab == 0 && localStats.totalPlayCount > 0) {
-                FluentStandardButton(
-                    onClick = onClearLocal,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    FluentText("清空", style = FluentTheme.typography.caption, color = colors.danger)
-                }
-            }
+        subtitle = if (pageTab == 0) {
+            "本地累计 ${formatDurationHours(localStats.totalDurationMs)} · ${localStats.totalPlayCount} 次播放"
+        } else {
+            if (hasNcmAccount) "网易云在线听歌排行" else "登录后可查看在线听歌排行"
         },
     ) {
-        if (tabs.size > 1) {
-            FluentPivotTabs(
-                tabs = tabs,
-                selectedIndex = tab.coerceIn(0, tabs.lastIndex),
-                onSelect = { tab = it },
-            )
-            Spacer(Modifier.height(8.dp))
-        }
+        FluentPivotTabs(
+            tabs = listOf("本地", "在线"),
+            selectedIndex = pageTab,
+            onSelect = { pageTab = it },
+        )
+        Spacer(Modifier.height(8.dp))
 
-        when (tab) {
+        when (pageTab) {
             0 -> LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -484,46 +487,58 @@ fun FluentListeningStatsSheet(
                 if (localStats.topTracks.isEmpty()) {
                     item(key = "stats_empty") {
                         FluentCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                            FluentText("暂无本地收听数据，播放歌曲后会自动累计。", style = FluentTheme.typography.caption, color = colors.textSecondary)
+                            FluentText("暂无本地收听数据，播放歌曲后会自动累计；清空操作已移至「设置 → 存储与备份」。", style = FluentTheme.typography.caption, color = colors.textSecondary)
                         }
                     }
                 }
             }
             else -> {
-                val records = if (tab == 1) ncmWeek else ncmAll
-                if (loadingNcm && records.isEmpty()) {
+                if (!hasNcmAccount) {
                     FluentCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                        FluentText("正在获取网易云听歌排行…", style = FluentTheme.typography.caption, color = colors.textSecondary)
-                    }
-                } else if (records.isEmpty()) {
-                    FluentCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
-                        FluentText("暂无网易云排行数据（可能受账号隐私设置影响）。", style = FluentTheme.typography.caption, color = colors.textSecondary)
+                        FluentText("登录网易云账号后即可查看本周与历史在线听歌排行。", style = FluentTheme.typography.caption, color = colors.textSecondary)
                     }
                 } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 420.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        itemsIndexed(records, key = { _, r -> "ncm_rec_${tab}_${r.song.id}" }) { idx, rec ->
-                            FluentCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { onPlayNcmSong(rec.song) },
-                                contentPadding = PaddingValues(10.dp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FluentText("${idx + 1}", style = FluentTheme.typography.badge, color = colors.accent)
-                                    NcmArtworkThumbnail(url = rec.song.artworkUrl, size = 40.dp, cornerRadius = 5.dp, lowRes = true)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        FluentText(rec.song.name, style = FluentTheme.typography.bodyStrong, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        FluentText(rec.song.artists, style = FluentTheme.typography.caption, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    FluentPivotTabs(
+                        tabs = listOf("本周排行", "历史排行"),
+                        selectedIndex = onlinePeriodTab,
+                        onSelect = { onlinePeriodTab = it },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val records = if (onlinePeriodTab == 0) ncmWeek else ncmAll
+                    if (loadingNcm && records.isEmpty()) {
+                        FluentCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                            FluentText("正在获取网易云听歌排行…", style = FluentTheme.typography.caption, color = colors.textSecondary)
+                        }
+                    } else if (records.isEmpty()) {
+                        FluentCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+                            FluentText("暂无网易云排行数据（可能受账号隐私设置影响）。", style = FluentTheme.typography.caption, color = colors.textSecondary)
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 380.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            itemsIndexed(records, key = { _, r -> "ncm_rec_${onlinePeriodTab}_${r.song.id}" }) { idx, rec ->
+                                FluentCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { onPlayNcmSong(rec.song) },
+                                    contentPadding = PaddingValues(10.dp),
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FluentText("${idx + 1}", style = FluentTheme.typography.badge, color = colors.accent)
+                                        NcmArtworkThumbnail(url = rec.song.artworkUrl, size = 40.dp, cornerRadius = 5.dp, lowRes = true)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            FluentText(rec.song.name, style = FluentTheme.typography.bodyStrong, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            FluentText(rec.song.artists, style = FluentTheme.typography.caption, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        FluentBadge(
+                                            text = if (rec.playCount > 0) "${rec.playCount} 次" else "评分 ${rec.score}",
+                                            containerColor = colors.accentContainer,
+                                            contentColor = colors.accent,
+                                        )
                                     }
-                                    FluentBadge(
-                                        text = if (rec.playCount > 0) "${rec.playCount} 次" else "评分 ${rec.score}",
-                                        containerColor = colors.accentContainer,
-                                        contentColor = colors.accent,
-                                    )
                                 }
                             }
                         }
@@ -819,5 +834,175 @@ private fun formatDurationHours(ms: Long): String {
         "${totalMin / 60L}小时${totalMin % 60L}分"
     } else {
         "$totalMin 分钟"
+    }
+}
+
+@Composable
+fun FluentSongRecognitionSheet(
+    visible: Boolean,
+    isRecognizing: Boolean,
+    amplitude: Float,
+    statusText: String,
+    result: SongRecognitionResult?,
+    matches: List<NcmSong>,
+    onStartMic: () -> Unit,
+    onCancel: () -> Unit,
+    onSearchLyricSnippet: (String) -> Unit,
+    onPlaySong: (NcmSong) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = FluentTheme.colors
+    val context = LocalContext.current
+    var modeTab by remember(visible) { mutableIntStateOf(0) } // 0 = 听歌识曲, 1 = 歌词片段
+    var snippetText by remember(visible) { mutableStateOf("") }
+    val pulseScale by animateFloatAsState(
+        targetValue = if (isRecognizing) 1f + amplitude.coerceIn(0f, 1f) * 0.35f else 1f,
+        animationSpec = tween(140),
+        label = "recogPulse",
+    )
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) onStartMic()
+    }
+
+    FluentBottomSheet(
+        visible = visible,
+        onDismiss = {
+            if (isRecognizing) onCancel()
+            onDismiss()
+        },
+        title = "听歌识曲",
+        icon = FluentIcons.SongRecognize,
+    ) {
+        FluentPivotTabs(
+            tabs = listOf("麦克风识曲", "歌词片段"),
+            selectedIndex = modeTab,
+            onSelect = { modeTab = it },
+        )
+        Spacer(Modifier.height(10.dp))
+
+        if (modeTab == 0) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(104.dp)
+                        .graphicsLayer {
+                            scaleX = pulseScale
+                            scaleY = pulseScale
+                        }
+                        .clip(CircleShape)
+                        .background(colors.accentContainer)
+                        .border(1.5.dp, colors.accent.copy(alpha = if (isRecognizing) 0.9f else 0.4f), CircleShape)
+                        .clickable {
+                            if (isRecognizing) {
+                                onCancel()
+                            } else {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO,
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) onStartMic()
+                                else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    FluentIcon(
+                        imageVector = FluentIcons.SongRecognize,
+                        contentDescription = if (isRecognizing) "停止识曲" else "开始听歌识曲",
+                        tint = colors.accent,
+                        modifier = Modifier.size(38.dp),
+                    )
+                }
+                FluentText(
+                    text = statusText.ifBlank { if (isRecognizing) "正在聆听…" else "点击图标开始识别周围正在播放的音乐" },
+                    style = FluentTheme.typography.caption,
+                    color = colors.textSecondary,
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FluentTextField(
+                    value = snippetText,
+                    onValueChange = { snippetText = it },
+                    placeholder = "输入记得的歌词片段…",
+                    onSearch = { onSearchLyricSnippet(snippetText) },
+                    modifier = Modifier.weight(1f),
+                )
+                FluentAccentButton(
+                    onClick = { onSearchLyricSnippet(snippetText) },
+                    enabled = snippetText.isNotBlank() && !isRecognizing,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    FluentText("匹配", style = FluentTheme.typography.caption, color = colors.onAccent)
+                }
+            }
+            if (statusText.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                FluentText(statusText, style = FluentTheme.typography.badge, color = colors.textSecondary)
+            }
+        }
+
+        if (result != null) {
+            Spacer(Modifier.height(10.dp))
+            FluentCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    NcmArtworkThumbnail(url = result.coverUrl, size = 48.dp, cornerRadius = 8.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FluentBadge("识别结果", containerColor = colors.accentContainer, contentColor = colors.accent)
+                        FluentText(result.title, style = FluentTheme.typography.bodyStrong, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        FluentText(result.artist, style = FluentTheme.typography.caption, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
+        if (matches.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            FluentText("网易云可播放结果", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(matches, key = { "recog_song_${it.id}" }) { song ->
+                    FluentCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            onPlaySong(song)
+                            onDismiss()
+                        },
+                        contentPadding = PaddingValues(10.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            NcmArtworkThumbnail(url = song.artworkUrl, size = 40.dp, cornerRadius = 6.dp, lowRes = true)
+                            Column(modifier = Modifier.weight(1f)) {
+                                FluentText(song.name, style = FluentTheme.typography.bodyStrong, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                FluentText(song.artists, style = FluentTheme.typography.caption, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            FluentIcon(FluentIcons.Play, contentDescription = "播放", tint = colors.accent, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
     }
 }

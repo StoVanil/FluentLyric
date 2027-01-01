@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -409,6 +410,7 @@ fun FluentWinUiTopBar(
     overDarkBanner: Boolean = false,
     chromeDarkBlend: Float? = null,
     backgroundColor: Color = Color.Transparent,
+    backgroundBrush: Brush? = null,
     showBottomDivider: Boolean = false,
     onToggleCollapse: (() -> Unit)? = null,
     isCollapsed: Boolean = false,
@@ -427,7 +429,10 @@ fun FluentWinUiTopBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(backgroundColor)
+            .then(
+                if (backgroundBrush != null) Modifier.background(backgroundBrush)
+                else Modifier.background(backgroundColor),
+            )
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
     ) {
@@ -551,23 +556,6 @@ fun FluentWinUiTopBar(
                 )
             }
 
-            if (onToggleCollapse != null) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onToggleCollapse),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    FluentIcon(
-                        imageVector = if (isCollapsed) FluentIcons.ChevronDown else FluentIcons.ChevronUp,
-                        contentDescription = if (isCollapsed) "展开标题栏" else "收起标题栏",
-                        tint = fgSecondary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-
             trailingActions()
         }
         if (showBottomDivider) {
@@ -628,44 +616,20 @@ fun FluentRibbonHeroArtwork(
                 radius = w * 0.44f,
             )
 
-            // Back sweeping glass track ribbon (hollow track holding lyric/quote pills)
-            rotate(degrees = -11f, pivot = Offset(w * 0.50f, h * 0.58f)) {
-                drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.04f),
-                            accentColor.copy(alpha = 0.22f),
-                            accentLight.copy(alpha = 0.14f),
-                            Color.White.copy(alpha = 0.03f),
-                        ),
-                    ),
-                    topLeft = Offset(-w * 0.20f, h * 0.40f),
-                    size = Size(w * 1.45f, h * 0.24f),
-                    cornerRadius = CornerRadius(h * 0.12f, h * 0.12f),
-                )
-                drawRoundRect(
-                    color = Color.White.copy(alpha = 0.18f),
-                    topLeft = Offset(-w * 0.20f, h * 0.40f),
-                    size = Size(w * 1.45f, h * 0.24f),
-                    cornerRadius = CornerRadius(h * 0.12f, h * 0.12f),
-                    style = Stroke(width = 1.dp.toPx()),
-                )
-            }
-
-            // Secondary subtle crossing line ribbon
-            rotate(degrees = 6f, pivot = Offset(w * 0.48f, h * 0.72f)) {
+            // Secondary subtle crossing line ribbon (anchored lower so it never fights top-left stats overlay)
+            rotate(degrees = 6f, pivot = Offset(w * 0.48f, h * 0.84f)) {
                 drawRoundRect(
                     brush = Brush.horizontalGradient(
                         listOf(
                             Color.Transparent,
-                            Color.White.copy(alpha = 0.07f),
-                            accentColor.copy(alpha = 0.16f),
+                            Color.White.copy(alpha = 0.06f),
+                            accentColor.copy(alpha = 0.14f),
                             Color.Transparent,
                         ),
                     ),
-                    topLeft = Offset(-w * 0.15f, h * 0.66f),
-                    size = Size(w * 1.35f, h * 0.12f),
-                    cornerRadius = CornerRadius(h * 0.06f, h * 0.06f),
+                    topLeft = Offset(-w * 0.15f, h * 0.79f),
+                    size = Size(w * 1.35f, h * 0.10f),
+                    cornerRadius = CornerRadius(h * 0.05f, h * 0.05f),
                 )
             }
         }
@@ -847,14 +811,11 @@ fun FluentRibbonHeroArtwork(
         }
 
         val density = LocalDensity.current
-        BoxWithConstraints(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .padding(top = 18.dp)
-                .graphicsLayer { rotationZ = -11f },
-            contentAlignment = Alignment.Center,
-        ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val containerW = maxWidth
+            val trackHeightDp = 44.dp
+            val trackCenterY = maxHeight * 0.70f
+            val trackTopDp = (trackCenterY - trackHeightDp / 2f).coerceAtLeast(maxHeight * 0.48f)
             val viewportW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val gapPx = with(density) { 12.dp.toPx() }
             val offscreenPadPx = with(density) { 64.dp.toPx() }
@@ -879,54 +840,83 @@ fun FluentRibbonHeroArtwork(
             }
             Box(
                 modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = trackTopDp)
                     .fillMaxWidth()
-                    .height(38.dp)
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .drawWithContent {
-                        drawContent()
-                        val fadePx = 18.dp.toPx().coerceAtMost(size.width * 0.2f)
-                        if (fadePx > 1f) {
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    0f to Color.Transparent,
-                                    (fadePx / size.width).coerceIn(0.01f, 0.45f) to Color.Black,
-                                    (1f - fadePx / size.width).coerceIn(0.55f, 0.99f) to Color.Black,
-                                    1f to Color.Transparent,
+                    .height(trackHeightDp)
+                    .graphicsLayer { rotationZ = -9f },
+                contentAlignment = Alignment.Center,
+            ) {
+                // Full-bleed tilted glass track sharing the exact center line as the lyric pills
+                Box(
+                    modifier = Modifier
+                        .requiredWidth(containerW * 1.45f)
+                        .height(trackHeightDp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.04f),
+                                    accentColor.copy(alpha = 0.22f),
+                                    accentLight.copy(alpha = 0.14f),
+                                    Color.White.copy(alpha = 0.03f),
                                 ),
-                                blendMode = BlendMode.DstIn,
+                            ),
+                            CircleShape,
+                        )
+                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            val fadePx = 18.dp.toPx().coerceAtMost(size.width * 0.2f)
+                            if (fadePx > 1f) {
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        0f to Color.Transparent,
+                                        (fadePx / size.width).coerceIn(0.01f, 0.45f) to Color.Black,
+                                        (1f - fadePx / size.width).coerceIn(0.55f, 0.99f) to Color.Black,
+                                        1f to Color.Transparent,
+                                    ),
+                                    blendMode = BlendMode.DstIn,
+                                )
+                            }
+                        },
+                ) {
+                    conveyorItems.forEach { item ->
+                        key(item.id) {
+                            val w = measuredWidths[item.id]?.toFloat() ?: estimatedWidthPx(item.text)
+                            val targetX = targetXs[item.targetSlot]
+                                ?: if (item.targetSlot < 0) -w - offscreenPadPx else viewportW + offscreenPadPx
+                            val spawnX = if (item.initialSlot <= -3) {
+                                -w - offscreenPadPx
+                            } else if (item.initialSlot >= 3) {
+                                viewportW + offscreenPadPx
+                            } else {
+                                targetXs[item.initialSlot] ?: targetX
+                            }
+                            HeroConveyorPill(
+                                item = item,
+                                targetX = targetX,
+                                spawnX = spawnX,
+                                measuredWidthReady = measuredWidths.containsKey(item.id),
+                                accentColor = accentColor,
+                                accentLight = accentLight,
+                                clockMediaMs = clockMediaMs,
+                                hasLiveTokens = liveLyric != null && liveLyric.tokens.isNotEmpty(),
+                                legacyProgress = wordProgress,
+                                onMeasuredWidth = { width -> measuredWidths[item.id] = width },
+                                onExited = { id ->
+                                    conveyorItems.removeAll { it.id == id }
+                                    measuredWidths.remove(id)
+                                },
+                                modifier = Modifier.align(Alignment.CenterStart),
                             )
                         }
-                    },
-            ) {
-                conveyorItems.forEach { item ->
-                    key(item.id) {
-                        val w = measuredWidths[item.id]?.toFloat() ?: estimatedWidthPx(item.text)
-                        val targetX = targetXs[item.targetSlot]
-                            ?: if (item.targetSlot < 0) -w - offscreenPadPx else viewportW + offscreenPadPx
-                        val spawnX = if (item.initialSlot <= -3) {
-                            -w - offscreenPadPx
-                        } else if (item.initialSlot >= 3) {
-                            viewportW + offscreenPadPx
-                        } else {
-                            targetXs[item.initialSlot] ?: targetX
-                        }
-                        HeroConveyorPill(
-                            item = item,
-                            targetX = targetX,
-                            spawnX = spawnX,
-                            measuredWidthReady = measuredWidths.containsKey(item.id),
-                            accentColor = accentColor,
-                            accentLight = accentLight,
-                            clockMediaMs = clockMediaMs,
-                            hasLiveTokens = liveLyric != null && liveLyric.tokens.isNotEmpty(),
-                            legacyProgress = wordProgress,
-                            onMeasuredWidth = { width -> measuredWidths[item.id] = width },
-                            onExited = { id ->
-                                conveyorItems.removeAll { it.id == id }
-                                measuredWidths.remove(id)
-                            },
-                            modifier = Modifier.align(Alignment.CenterStart),
-                        )
                     }
                 }
             }
@@ -1149,6 +1139,8 @@ fun FluentCollapsingHeroHeader(
     onBannerDragStopped: ((Float) -> Unit)? = null,
     hazeState: HazeState? = null,
     acrylicEnabled: Boolean = false,
+    showBottomDivider: Boolean = true,
+    gradientTransparentTopBar: Boolean = false,
     titleBadges: @Composable RowScope.() -> Unit = {},
     trailingActions: @Composable RowScope.() -> Unit = {},
     bannerBrandSubtitle: String? = null,
@@ -1161,6 +1153,16 @@ fun FluentCollapsingHeroHeader(
     val bannerAlpha = metrics.bannerAlpha
     val showDarkTopChrome = heroEnabled && metrics.chromeDarkBlend < 0.5f
     val topBarBg = if (heroEnabled) colors.micaBase.copy(alpha = metrics.topBarBgAlpha) else Color.Transparent
+    val topBarBgBrush = if (heroEnabled && gradientTransparentTopBar) {
+        val a = metrics.topBarBgAlpha.coerceIn(0f, 1f)
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to colors.micaBase.copy(alpha = (0.86f * a).coerceIn(0f, 1f)),
+                0.55f to colors.micaBase.copy(alpha = (0.42f * a).coerceIn(0f, 1f)),
+                1f to Color.Transparent,
+            ),
+        )
+    } else null
     val bannerDragMod = if (heroEnabled && onBannerDragDelta != null) {
         Modifier.draggable(
             orientation = Orientation.Vertical,
@@ -1298,6 +1300,7 @@ fun FluentCollapsingHeroHeader(
                         overDarkBanner = showDarkTopChrome,
                         chromeDarkBlend = metrics.chromeDarkBlend,
                         backgroundColor = topBarBg,
+                        backgroundBrush = topBarBgBrush,
                         showBottomDivider = false,
                         onToggleCollapse = onToggleCollapse,
                         isCollapsed = isManuallyCollapsed || effectiveProgress >= 0.9f,
@@ -1437,7 +1440,7 @@ fun FluentCollapsingHeroHeader(
                     blurRadius = 24.dp,
                     tintColor = colors.micaBase.copy(alpha = 0.90f),
                     showTopHighlight = false,
-                    showBottomDivider = true,
+                    showBottomDivider = showBottomDivider,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -1463,12 +1466,14 @@ fun FluentCollapsingHeroHeader(
                             .padding(top = 4.dp, bottom = 8.dp),
                         content = bottomBarContent,
                     )
-                    FluentDivider(color = colors.divider)
+                    if (showBottomDivider) {
+                        FluentDivider(color = colors.divider)
+                    }
                 }
             }
-        } else if (heroEnabled) {
+        } else if (showBottomDivider && heroEnabled) {
             FluentDivider(color = colors.divider.copy(alpha = metrics.topBarBgAlpha))
-        } else {
+        } else if (showBottomDivider) {
             FluentDivider(color = colors.divider)
         }
     }
@@ -2189,29 +2194,15 @@ fun FluentDrawerPaneContent(
                 .navigationBarsPadding()
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start)),
         ) {
-            // Drawer top bar (hamburger + app mark + title + version)
+            // Drawer top bar (app mark + title; no redundant sidebar toggle inside mobile drawer)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onClose),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    FluentIcon(
-                        imageVector = FluentIcons.Navigation,
-                        contentDescription = "收起侧边栏",
-                        tint = colors.textPrimary,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
                 Box(
                     modifier = Modifier
                         .size(20.dp)
@@ -2434,6 +2425,7 @@ fun FluentAboutPageContent(
     onOpenIssues: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenSafeMode: () -> Unit,
+    errorLogSection: (@Composable ColumnScope.() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = FluentTheme.colors
@@ -2516,27 +2508,24 @@ fun FluentAboutPageContent(
                     modifier = Modifier.size(15.dp),
                 )
             }
-            FluentExpanderRow(showTopDivider = true, onClick = onOpenSafeMode) {
-                FluentText(
-                    text = "进入安全模式",
-                    style = FluentTheme.typography.body.copy(fontSize = 13.5.sp),
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f),
+            if (errorLogSection != null) {
+                FluentDivider(color = colors.divider)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    content = errorLogSection,
                 )
-                FluentIcon(
-                    imageVector = FluentIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            FluentExpanderRow(showTopDivider = true, onClick = onOpenDiagnostics) {
-                FluentText(
-                    text = "查看诊断信息",
-                    style = FluentTheme.typography.body.copy(fontSize = 13.5.sp),
-                    color = colors.textPrimary,
-                    modifier = Modifier.weight(1f),
-                )
+            } else {
+                FluentExpanderRow(showTopDivider = true, onClick = onOpenDiagnostics) {
+                    FluentText(
+                        text = "查看诊断信息",
+                        style = FluentTheme.typography.body.copy(fontSize = 13.5.sp),
+                        color = colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
 

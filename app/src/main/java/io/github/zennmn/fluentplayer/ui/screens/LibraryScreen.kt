@@ -71,6 +71,7 @@ import io.github.zennmn.fluentplayer.ui.components.FluentIcon
 import io.github.zennmn.fluentplayer.ui.components.FluentStandardButton
 import io.github.zennmn.fluentplayer.ui.components.FluentSubtleIconButton
 import io.github.zennmn.fluentplayer.ui.components.FluentSwipeSongRow
+import io.github.zennmn.fluentplayer.ui.components.FluentUnifiedPullToRefreshContainer
 import io.github.zennmn.fluentplayer.ui.components.FluentText
 import io.github.zennmn.fluentplayer.ui.components.FluentTextField
 import io.github.zennmn.fluentplayer.ui.components.HeroBannerMode
@@ -106,6 +107,8 @@ fun LibraryScreen(
     onUndoInlineArchive: (String) -> Unit = {},
     onOpenArchive: (() -> Unit)? = null,
     archivedCount: Int = 0,
+    onOpenDownloads: (() -> Unit)? = null,
+    downloadsCount: Int = 0,
     heroTitleBarEnabled: Boolean = true,
     heroBannerMode: HeroBannerMode = HeroBannerMode.DEFAULT_RIBBON,
     heroBannerBitmap: android.graphics.Bitmap? = null,
@@ -153,9 +156,28 @@ fun LibraryScreen(
     val hPad = if (windowInfo.isWide) 20.dp else 16.dp
     val listBottomPad = bottomInsetPadding.calculateBottomPadding() + 14.dp
     val useCompactMobileHeader = !windowInfo.isWide && onOpenDrawer != null
+    val libraryGridState = rememberLazyGridState()
+    val libraryListState = rememberLazyListState()
+    var isLibraryRefreshing by remember { mutableStateOf(false) }
 
     val renderLibraryBody: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { headerTopPad ->
-        // Scrollable content underneath header
+        // Scrollable content underneath header (wrapped in unified pull-to-refresh matching Artist/User pages)
+        FluentUnifiedPullToRefreshContainer(
+            isRefreshing = isLibraryRefreshing,
+            canPullToRefresh = {
+                if (effectiveColumns >= 2) {
+                    libraryGridState.firstVisibleItemIndex == 0 && libraryGridState.firstVisibleItemScrollOffset == 0
+                } else {
+                    libraryListState.firstVisibleItemIndex == 0 && libraryListState.firstVisibleItemScrollOffset == 0
+                }
+            },
+            indicatorTopPad = headerTopPad,
+            onRefresh = {
+                isLibraryRefreshing = true
+                onScanLocalLibrary()
+                isLibraryRefreshing = false
+            },
+        ) {
         if (viewMode == 1 && selectedFolderPath == null && folders.isNotEmpty()) {
             LazyColumn(
                 modifier = Modifier
@@ -295,7 +317,7 @@ fun LibraryScreen(
                 label = "libraryColumnsMode",
             ) { cols ->
                 if (cols >= 2) {
-                    val gridState = rememberLazyGridState()
+                    val gridState = libraryGridState
                     val velocity = rememberGridScrollVelocity(gridState)
                     val revealedKeys = remember(cols, cardRevealOrigin) { mutableSetOf<Any>() }
                     LazyVerticalGrid(
@@ -338,6 +360,7 @@ fun LibraryScreen(
                                 onSwipeLeft = { onRemoveTrack(track.id) },
                                 isArchiveStyle = true,
                                 cornerRadius = 10.dp,
+                                cardDeckCutStyle = useCompactGridCard,
                                 modifier = animMod,
                             ) {
                                 if (useCompactGridCard) {
@@ -378,7 +401,7 @@ fun LibraryScreen(
                         }
                     }
                 } else {
-                    val listState = rememberLazyListState()
+                    val listState = libraryListState
                     val velocity = rememberListScrollVelocity(listState)
                     val revealedKeys = remember(cardRevealOrigin) { mutableSetOf<Any>() }
                     LazyColumn(
@@ -446,6 +469,7 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -547,11 +571,35 @@ fun LibraryScreen(
                                 FluentText("文件夹", style = FluentTheme.typography.caption, color = if (viewMode == 1) colors.accent else colors.textPrimary)
                             }
                             Spacer(Modifier.weight(1f))
+                            if (onOpenDownloads != null) {
+                                FluentStandardButton(
+                                    onClick = onOpenDownloads,
+                                    contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
+                                ) {
+                                    FluentText(
+                                        text = if (downloadsCount > 0) "下载 ($downloadsCount)" else "下载",
+                                        style = FluentTheme.typography.caption,
+                                        color = colors.textPrimary,
+                                    )
+                                }
+                            }
                             FluentStandardButton(
                                 onClick = onScanLocalLibrary,
                                 contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
                             ) {
                                 FluentText("扫描", style = FluentTheme.typography.caption, color = colors.textPrimary)
+                            }
+                            if (onOpenDownloads != null) {
+                                FluentStandardButton(
+                                    onClick = onOpenDownloads,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                ) {
+                                    FluentText(
+                                        text = if (downloadsCount > 0) "下载 ($downloadsCount)" else "下载",
+                                        style = FluentTheme.typography.bodyStrong,
+                                        color = colors.textPrimary,
+                                    )
+                                }
                             }
                             FluentStandardButton(
                                 onClick = onLoadDemo,
@@ -726,6 +774,18 @@ fun LibraryScreen(
                                 size = 34.dp,
                                 iconSize = 17.dp,
                             )
+                            if (onOpenDownloads != null) {
+                                FluentStandardButton(
+                                    onClick = onOpenDownloads,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                ) {
+                                    FluentText(
+                                        text = if (downloadsCount > 0) "下载 ($downloadsCount)" else "下载",
+                                        style = FluentTheme.typography.bodyStrong,
+                                        color = colors.textPrimary,
+                                    )
+                                }
+                            }
                             FluentStandardButton(
                                 onClick = onLoadDemo,
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),

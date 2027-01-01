@@ -48,13 +48,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.zennmn.fluentplayer.PlayerUiState
+import io.github.zennmn.fluentplayer.core.AudioMetadata
+import io.github.zennmn.fluentplayer.core.DailyListenStat
+import io.github.zennmn.fluentplayer.core.ListeningStatsSnapshot
+import io.github.zennmn.fluentplayer.core.PlaybackQueueState
+import io.github.zennmn.fluentplayer.core.PreloadMode
+import io.github.zennmn.fluentplayer.core.StorageUsageSummary
+import io.github.zennmn.fluentplayer.core.TrackItem
+import io.github.zennmn.fluentplayer.core.dsp.ViperDspConfig
+import io.github.zennmn.fluentplayer.core.dsp.ViperEqBandCount
+import io.github.zennmn.fluentplayer.core.ncm.NcmAccount
 import io.github.zennmn.fluentplayer.core.ncm.NcmAlbum
 import io.github.zennmn.fluentplayer.core.ncm.NcmAlbumDetail
 import io.github.zennmn.fluentplayer.core.ncm.NcmArtist
 import io.github.zennmn.fluentplayer.core.ncm.NcmArtistDetail
+import io.github.zennmn.fluentplayer.core.ncm.NcmAudioQuality
 import io.github.zennmn.fluentplayer.core.ncm.NcmPlaylist
 import io.github.zennmn.fluentplayer.core.ncm.NcmSong
 import io.github.zennmn.fluentplayer.core.ncm.NcmUserDetail
+import io.github.zennmn.fluentplayer.core.source.ScriptSourceFormat
+import io.github.zennmn.fluentplayer.core.source.ScriptSourceRecord
+import io.github.zennmn.fluentplayer.service.AudioOutputPipeline
 import io.github.zennmn.fluentplayer.ui.components.AnimatedPlayPauseIcon
 import io.github.zennmn.fluentplayer.ui.components.BlurPipeline
 import io.github.zennmn.fluentplayer.ui.components.CardRevealOrigin
@@ -82,6 +97,9 @@ import io.github.zennmn.fluentplayer.ui.components.FluentWinUiToggleSwitch
 import io.github.zennmn.fluentplayer.ui.components.HeroBannerMode
 import io.github.zennmn.fluentplayer.ui.components.LiveHeroLyric
 import io.github.zennmn.fluentplayer.ui.components.LocalBlurPipeline
+import io.github.zennmn.fluentplayer.ui.components.MotionCurvePreset
+import io.github.zennmn.fluentplayer.ui.components.PlayerBackgroundConfig
+import io.github.zennmn.fluentplayer.ui.components.PlayerBackgroundMode
 import io.github.zennmn.fluentplayer.ui.components.PlayerControlsStyle
 import io.github.zennmn.fluentplayer.ui.components.PlayerLayoutStyle
 import io.github.zennmn.fluentplayer.ui.components.computeImmersiveWhitePalette
@@ -89,8 +107,12 @@ import io.github.zennmn.fluentplayer.ui.screens.AlbumDetailScreen
 import io.github.zennmn.fluentplayer.ui.screens.AlbumDetailStyle
 import io.github.zennmn.fluentplayer.ui.screens.ArtistDetailScreen
 import io.github.zennmn.fluentplayer.ui.screens.MinimalWhiteDotSlider
+import io.github.zennmn.fluentplayer.ui.screens.SettingsActions
 import io.github.zennmn.fluentplayer.ui.screens.SettingsCategory
+import io.github.zennmn.fluentplayer.ui.screens.SettingsScreenContent
 import io.github.zennmn.fluentplayer.ui.screens.UserDetailScreen
+import io.github.zennmn.fluentplayer.ui.screens.ViperEqEditorContent
+import io.github.zennmn.fluentplayer.ui.screens.ViperEqLayoutOrientation
 import io.github.zennmn.fluentplayer.ui.theme.FluentIcons
 import io.github.zennmn.fluentplayer.ui.theme.FluentLayoutClass
 import io.github.zennmn.fluentplayer.ui.theme.FluentTheme
@@ -280,7 +302,7 @@ private fun PreviewSidebarRail(selectedIndex: Int, expanded: Boolean) {
         primaryEntries = listOf(
             DrawerNavEntry("lib", "曲库", FluentIcons.Library, selectedIndex == 0, listOf(DrawerSubItem("all", "全部曲目", selectedIndex == 0) {}), selectedIndex == 0) {},
             DrawerNavEntry("ncm", "网易云", FluentIcons.MusicNote, selectedIndex == 1, listOf(DrawerSubItem("pl", "我的歌单", selectedIndex == 1) {}), selectedIndex == 1) {},
-            DrawerNavEntry("set", "设置", FluentIcons.Settings, selectedIndex == 2, SettingsCategory.entries.map { DrawerSubItem(it.id, it.title, selectedIndex == 2 && it == SettingsCategory.PLAYER_UI) {} }, selectedIndex == 2) {},
+            DrawerNavEntry("set", "设置", FluentIcons.Settings, selectedIndex == 2, SettingsCategory.homeCategories.map { DrawerSubItem(it.id, it.title, selectedIndex == 2 && it == SettingsCategory.PLAYER_AND_LYRICS) {} }, selectedIndex == 2) {},
         ),
         quickEntries = listOf(DrawerNavEntry("q", "播放队列", FluentIcons.Queue, false) {}),
         aboutEntry = DrawerNavEntry("ab", "关于 FluentLyric", FluentIcons.Info, false) {},
@@ -827,413 +849,238 @@ fun PreviewE4_IntegratedTabletLandscape() {
 }
 
 /**
- * 6. Reorganized 7 Settings categories across all 4 form factors (two-column Master-Detail on wide screens).
+ * 6. Real 1:1 SettingsScreenContent previews (zero hand-mocked stubs — pixel-identical to real device).
  */
-@Composable
-private fun PreviewSettingsSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-) {
-    val colors = FluentTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            FluentText(title, style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-            FluentText(subtitle, style = FluentTheme.typography.caption, color = colors.textSecondary)
-        }
-        FluentWinUiToggleSwitch(checked = checked, onCheckedChange = {})
-    }
+private fun previewViperEqConfig(): ViperDspConfig = ViperDspConfig(
+    masterEnabled = true,
+    presetName = "自定义",
+    eqEnabled = true,
+    eqBandCount = ViperEqBandCount.BANDS_10,
+    eqBandsDb = listOf(1.5f, 4.0f, -7.0f, -5.0f, -3.0f, 5.5f, -1.5f, 2.0f, 0.5f, 8.5f),
+    bassEnabled = true,
+    bassGainDb = 4.5f,
+    clarityEnabled = true,
+    clarityGainDb = 3.0f,
+)
+
+private fun previewSettingsState(): PlayerUiState {
+    val sampleTrack = TrackItem(
+        id = "preview_1",
+        uriString = "content://preview/1",
+        metadata = AudioMetadata(
+            title = "晨光扫光演示曲",
+            artist = "FluentLyric Demo",
+            album = "Aurora Sketches",
+            durationMs = 214_000L,
+        ),
+    )
+    val plugins = listOf(
+        ScriptSourceRecord(
+            id = "mygo_bili",
+            name = "MyGo Bilibili",
+            format = ScriptSourceFormat.MYGO_PLUGIN,
+            code = "// preview stub",
+            sha256 = "a1b2c3d4e5f60718293a4b5c",
+            allowedDomains = listOf("*"),
+            enabled = true,
+            version = "1.4.2",
+            settingsSchemaJson = """[{"key":"sessdata","label":"SESSDATA Cookie","help":"用于解锁高音质播放"},{"key":"api_key","label":"API Key","help":"可选鉴权密钥"}]""",
+            settingsValues = mapOf("sessdata" to "configured"),
+        ),
+        ScriptSourceRecord(
+            id = "lx_source",
+            name = "LX 高音质聚合",
+            format = ScriptSourceFormat.LX_CUSTOM,
+            code = "// preview stub",
+            sha256 = "9f8e7d6c5b4a3210fedcba98",
+            allowedDomains = listOf("api.example.com"),
+            enabled = true,
+            version = "2.1.0",
+        ),
+    )
+    return PlayerUiState(
+        queue = PlaybackQueueState(items = listOf(sampleTrack), currentIndex = 0),
+        artworkSeedColor = Color(0xFF4CA8FF),
+        colorSchemeModeIndex = 0,
+        useArtworkColor = false,
+        accentPresetIndex = 0,
+        micaTintEnabled = true,
+        coverSwipeBlurEnabled = true,
+        playerLayoutStyle = PlayerLayoutStyle.LYRICS_INTEGRATED,
+        playerControlsStyle = PlayerControlsStyle.MINIMAL_WHITE_DOT,
+        playerBackgroundConfig = PlayerBackgroundConfig(mode = PlayerBackgroundMode.HYPER_FLUID),
+        motionCurvePreset = MotionCurvePreset.CURVE_DEMO_SPRING,
+        audioOutputPipeline = AudioOutputPipeline.AAUDIO,
+        aaudioExclusiveMode = true,
+        usbAudioExclusiveMode = true,
+        usbAudioDeviceName = "MOONDROP Dawn Pro",
+        crossfadeDurationMs = 2000,
+        activeAudioPipelineStatus = "USB 独占 · MOONDROP Dawn Pro (AAudio 独占直通)",
+        preloadMode = PreloadMode.BALANCED,
+        preloadOnCellular = false,
+        cacheLyricsOnPlay = true,
+        audioCacheLimitMb = 512,
+        viperConfig = previewViperEqConfig(),
+        showTranslation = true,
+        showPronunciation = false,
+        distanceBlur = true,
+        lyricWordSweepEnabled = true,
+        lyricWordFloatEnabled = true,
+        ncmAccount = NcmAccount(uid = 10001L, nickname = "StoVanil", vipType = 0),
+        ncmVipAccount = NcmAccount(uid = 10002L, nickname = "DemoVIP", vipType = 11),
+        sharedVipMode = true,
+        replacePinnedFavoritesWithAccount = true,
+        ncmAudioQuality = NcmAudioQuality.HIRES,
+        scriptSources = plugins,
+        onlineLyricCacheCount = 18,
+        storageUsage = StorageUsageSummary(
+            downloadsCount = 12,
+            downloadsBytes = 386L * 1024L * 1024L,
+            audioCacheBytes = 142L * 1024L * 1024L,
+            imageCacheBytes = 64L * 1024L * 1024L,
+            lyricCacheBytes = 3L * 1024L * 1024L,
+            lyricCacheCount = 18,
+        ),
+        listeningStats = ListeningStatsSnapshot(
+            totalPlayCount = 128,
+            totalDurationMs = 436L * 60_000L,
+            dailyStats = listOf(DailyListenStat("2027-01-01", 42 * 60_000L, 12)),
+        ),
+    )
 }
 
 @Composable
-private fun PreviewSettingsPlayerUiBody() {
-    val colors = FluentTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        FluentCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                PreviewSettingsSwitchRow(
-                    title = "开启歌词集成排版（样式二）",
-                    subtitle = "开启后直接采用极简歌词集成排版；点击歌词区可在样式二/三间切换",
-                    checked = true,
-                )
-                FluentDivider()
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FluentText("播放页排版样式", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                    FluentPivotTabs(
-                        tabs = PlayerLayoutStyle.entries.map { it.label },
-                        selectedIndex = 1,
-                        onSelect = {},
-                    )
-                }
-                FluentDivider()
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FluentText("播放控件样式（全排版通用）", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                    FluentPivotTabs(
-                        tabs = PlayerControlsStyle.entries.map { it.label },
-                        selectedIndex = 2,
-                        onSelect = {},
-                    )
-                    FluentText(
-                        text = "默认 Fluent / Apple 沉浸白透 / 极简透明白点可与任意排版自由组合",
-                        style = FluentTheme.typography.badge,
-                        color = colors.textSecondary,
-                    )
-                }
-                FluentDivider()
-                PreviewSettingsSwitchRow(
-                    title = "隐藏播放页「专辑/歌词」标签栏",
-                    subtitle = "仅作用于经典双页模式",
-                    checked = false,
-                )
-                FluentDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        FluentText("自定义播放页按钮", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                        FluentText("全排版与控件样式通用 · 右上角 2 个 · 底部 4 个", style = FluentTheme.typography.caption, color = colors.textSecondary)
-                    }
-                    FluentIcon(FluentIcons.ChevronRight, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
-                }
-                FluentDivider()
-                PreviewSettingsSwitchRow(
-                    title = "保存上一次的播放进度",
-                    subtitle = "退出或切后台时保存队列、倍速与播放位置，下次启动自动恢复",
-                    checked = true,
-                )
-            }
-        }
-        FluentCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    FluentText("播放背景引擎", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                    FluentBadge("澎湃流体")
-                }
-                FluentPivotTabs(tabs = listOf("澎湃流体", "封面模糊", "Apple 动态"), selectedIndex = 0, onSelect = {})
-            }
-        }
-    }
-}
-
-@Composable
-private fun PreviewSettingsAudioDspBody() {
-    val colors = FluentTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        FluentCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        FluentText("音频输出管线", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                        FluentBadge("AAudio")
-                    }
-                    FluentPivotTabs(tabs = listOf("AudioTrack", "OpenSL ES", "AAudio"), selectedIndex = 2, onSelect = {})
-                    FluentText("AAudio · 独占模式已激活 (48 kHz)", style = FluentTheme.typography.badge, color = colors.textSecondary)
-                }
-                FluentDivider()
-                PreviewSettingsSwitchRow(
-                    title = "AAudio 独占模式",
-                    subtitle = "请求硬件直通低延迟独占音频流（设备不支持时自动回退共享模式）",
-                    checked = true,
-                )
-                FluentDivider()
-                PreviewSettingsSwitchRow(
-                    title = "无缝播放（Gapless）",
-                    subtitle = "在原生音频管线复用环形缓冲消除切歌静音间隙",
-                    checked = false,
-                )
-                FluentDivider()
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        FluentText("交叉淡化时长", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                        FluentText("2s 等功率", style = FluentTheme.typography.badge, color = colors.accent)
-                    }
-                    FluentPivotTabs(tabs = listOf("关", "1s", "2s", "3s", "5s", "8s"), selectedIndex = 2, onSelect = {})
-                }
-            }
-        }
-        FluentSettingsCard(
-            title = "ViPER4Android 调音",
-            description = "独立页面 · 10 段均衡器、脉冲反馈、动态低音与空间混响",
-            leadingIcon = FluentIcons.Equalizer,
-            trailing = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FluentBadge("已开启")
-                    FluentIcon(FluentIcons.ChevronRight, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun PreviewSettingsNeteaseBody() {
-    val colors = FluentTheme.colors
-    FluentCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier.size(38.dp).clip(CircleShape).background(colors.accentContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    FluentIcon(FluentIcons.Cloud, null, tint = colors.accent, modifier = Modifier.size(18.dp))
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    FluentText("StoVanil", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                    FluentText("已登录 · 支持每日推荐与我的歌单", style = FluentTheme.typography.caption, color = colors.textSecondary)
-                }
-                FluentStandardButton(onClick = {}, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
-                    FluentText("退出", style = FluentTheme.typography.caption, color = colors.danger)
-                }
-            }
-            FluentDivider()
-            PreviewSettingsSwitchRow(
-                title = "无痕模式（私人聆听）",
-                subtitle = "网易云走匿名通道、不写缓存与进度、禁止后台预览",
-                checked = false,
-            )
-            FluentDivider()
-            PreviewSettingsSwitchRow(
-                title = "置顶本地收藏替换为账号收藏",
-                subtitle = "登录后将「我的歌单」顶部本地收藏替换为「我喜欢的音乐」，并自动隐藏列表重复项",
-                checked = true,
-            )
-            FluentDivider()
-            PreviewSettingsSwitchRow(
-                title = "共享模式（分离记录与 VIP 播放）",
-                subtitle = "听歌记录与收藏留在主账号或本地，仅音频流取链使用 VIP 账号",
-                checked = true,
-            )
-            FluentDivider()
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    FluentText("VIP 音源：DemoVIP · VIP", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                    FluentText("已启用分流：仅 getSongUrl 使用该账号 Cookie", style = FluentTheme.typography.caption, color = colors.textSecondary)
-                }
-                FluentBadge("已绑定")
-            }
-        }
-    }
-}
-
-@Composable
-private fun PreviewSettingsScaffold(
+private fun RealSettingsPreviewHost(
     selectedCategory: SettingsCategory?,
     dark: Boolean = false,
-    detailContent: (@Composable () -> Unit)? = null,
+    state: PlayerUiState = previewSettingsState(),
 ) {
     AllStatesShell(dark = dark) { layoutClass ->
         val colors = FluentTheme.colors
-        val windowInfo = LocalFluentWindowInfo.current
-        val isWide = windowInfo.twoColumnSettings
         val isTablet = layoutClass == FluentLayoutClass.TABLET_LANDSCAPE || layoutClass == FluentLayoutClass.TABLET_PORTRAIT
         val isPhoneLand = layoutClass == FluentLayoutClass.PHONE_LANDSCAPE
-        val icons = listOf(
-            FluentIcons.ColorPalette,
-            FluentIcons.Album,
-            FluentIcons.Lyrics,
-            FluentIcons.Speaker,
-            FluentIcons.Equalizer,
-            FluentIcons.Cloud,
-            FluentIcons.Storage,
-            FluentIcons.Info,
-        )
         Row(modifier = Modifier.fillMaxSize()) {
             if (isTablet || isPhoneLand) {
                 PreviewSidebarRail(selectedIndex = 2, expanded = layoutClass == FluentLayoutClass.TABLET_LANDSCAPE)
                 Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(colors.divider))
             }
-            Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                FluentCollapsingHeroHeader(
-                    title = selectedCategory?.title ?: "设置",
-                    parentTitle = "设置",
-                    childTitle = selectedCategory?.title,
-                    parentIcon = FluentIcons.Settings,
-                    onParentBreadcrumbClick = if (selectedCategory != null) ({}) else null,
-                    versionText = "v2.0.6",
-                    heroEnabled = false,
-                    bannerMode = HeroBannerMode.DEFAULT_RIBBON,
-                    bannerBitmap = null,
-                    collapseProgress = 1f,
-                    onNavigationClick = if (isTablet || isPhoneLand) null else ({}),
-                )
-                if (isWide) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Column(
-                            modifier = Modifier.width(if (layoutClass == FluentLayoutClass.TABLET_LANDSCAPE) 268.dp else 224.dp).fillMaxHeight().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            SettingsCategory.entries.forEachIndexed { idx, cat ->
-                                val selected = cat == (selectedCategory ?: SettingsCategory.PLAYER_UI)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (selected) colors.accentContainer else colors.cardFill)
-                                        .border(1.dp, if (selected) colors.accent.copy(alpha = 0.45f) else colors.cardStroke, RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 12.dp, vertical = if (isPhoneLand) 7.dp else 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    FluentIcon(icons.getOrElse(idx) { FluentIcons.Settings }, null, tint = if (selected) colors.accent else colors.textSecondary, modifier = Modifier.size(17.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        FluentText(cat.title, style = FluentTheme.typography.bodyStrong, color = if (selected) colors.accent else colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (!isPhoneLand) {
-                                            FluentText(cat.subtitle, style = FluentTheme.typography.badge, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(colors.divider))
-                        Column(
-                            modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            (detailContent ?: { PreviewSettingsPlayerUiBody() }).invoke()
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (detailContent != null && selectedCategory != null) {
-                            detailContent()
-                        } else {
-                            FluentSectionHeader(title = "7 大分类导航", icon = FluentIcons.Settings)
-                            SettingsCategory.entries.forEachIndexed { idx, cat ->
-                                FluentSettingsCard(
-                                    title = cat.title,
-                                    description = cat.subtitle,
-                                    leadingIcon = icons.getOrElse(idx) { FluentIcons.Settings },
-                                    trailing = {
-                                        FluentIcon(FluentIcons.ChevronRight, null, tint = colors.textSecondary, modifier = Modifier.size(16.dp))
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            SettingsScreenContent(
+                state = state,
+                selectedCategory = selectedCategory,
+                onSelectCategory = {},
+                bottomInsetPadding = PaddingValues(bottom = 84.dp),
+                actions = SettingsActions(),
+                onOpenDrawer = if (isTablet || isPhoneLand) null else ({}),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
         }
     }
 }
 
-@Preview(name = "F1 · 设置7大分类-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
-@Preview(name = "F2 · 设置7大分类-手机横屏双栏", widthDp = 852, heightDp = 393, showBackground = true)
-@Preview(name = "F3 · 设置7大分类-平板竖屏双栏", widthDp = 800, heightDp = 1280, showBackground = true)
-@Preview(name = "F4 · 设置7大分类-平板横屏双栏", widthDp = 1280, heightDp = 800, showBackground = true)
+@Preview(name = "F0 · 设置首页(7分类)-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
+@Preview(name = "F0b · 设置首页(双栏)-平板横屏", widthDp = 1280, heightDp = 800, showBackground = true)
 @Composable
-fun PreviewF_Settings7Categories() {
-    PreviewSettingsScaffold(selectedCategory = null)
+fun PreviewF_SettingsHome() {
+    RealSettingsPreviewHost(selectedCategory = null)
 }
 
-@Preview(name = "F5 · 设置-播放页与交互-浅色", widthDp = 393, heightDp = 852, showBackground = true)
-@Preview(name = "F5b · 设置-播放页与交互-深色", widthDp = 393, heightDp = 852, showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Preview(name = "F1 · 设置-外观与主题-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
 @Composable
-fun PreviewF5_SettingsPlayerUi() {
+fun PreviewF1_SettingsAppearance() {
+    RealSettingsPreviewHost(selectedCategory = SettingsCategory.APPEARANCE)
+}
+
+@Preview(name = "F2 · 设置-播放页与歌词-浅色", widthDp = 393, heightDp = 852, showBackground = true)
+@Preview(name = "F2b · 设置-播放页与歌词-深色", widthDp = 393, heightDp = 852, showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Composable
+fun PreviewF2_SettingsPlayerAndLyrics() {
     val isDark = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-    PreviewSettingsScaffold(selectedCategory = SettingsCategory.PLAYER_UI, dark = isDark) {
-        PreviewSettingsPlayerUiBody()
-    }
+    RealSettingsPreviewHost(selectedCategory = SettingsCategory.PLAYER_AND_LYRICS, dark = isDark)
 }
 
-@Preview(name = "F6 · 设置-音频与调音-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
-@Preview(name = "F6b · 设置-音频与调音-平板横屏", widthDp = 1280, heightDp = 800, showBackground = true)
+@Preview(name = "F3 · 设置-音频与调音(含预加载)-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
+@Preview(name = "F3b · 设置-音频与调音(含预加载)-平板横屏", widthDp = 1280, heightDp = 800, showBackground = true)
 @Composable
-fun PreviewF6_SettingsAudioDsp() {
-    PreviewSettingsScaffold(selectedCategory = SettingsCategory.AUDIO_DSP) {
-        PreviewSettingsAudioDspBody()
-    }
+fun PreviewF3_SettingsAudioDsp() {
+    RealSettingsPreviewHost(selectedCategory = SettingsCategory.AUDIO_DSP)
 }
 
-@Preview(name = "F7 · 设置-网易云与账户-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
-@Preview(name = "F7b · 设置-网易云与账户-平板竖屏", widthDp = 800, heightDp = 1280, showBackground = true)
+@Preview(name = "F4 · 设置-ViPER4Android(均衡器收起)-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
 @Composable
-fun PreviewF7_SettingsNetease() {
-    PreviewSettingsScaffold(selectedCategory = SettingsCategory.NETEASE) {
-        PreviewSettingsNeteaseBody()
-    }
+fun PreviewF4_SettingsViperDsp() {
+    RealSettingsPreviewHost(selectedCategory = SettingsCategory.VIPER_DSP)
 }
 
-@Preview(name = "F8 · 设置-外观与歌词-平板横屏", widthDp = 1280, heightDp = 800, showBackground = true)
+@Preview(name = "F4b · 图形均衡器抽屉(竖条图·深色)", widthDp = 393, heightDp = 640, showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
+@Preview(name = "F4c · 图形均衡器抽屉(竖条图·浅色)", widthDp = 393, heightDp = 640, showBackground = true)
 @Composable
-fun PreviewF8_SettingsAppearanceAndLyrics() {
-    PreviewSettingsScaffold(selectedCategory = SettingsCategory.APPEARANCE) {
-        val colors = FluentTheme.colors
-        FluentSectionHeader(title = "外观与主题", icon = FluentIcons.ColorPalette)
-        FluentCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                PreviewSettingsSwitchRow("封面自适应主题色", "自动提取当前封面主色作为强调色", true)
-                FluentDivider()
-                PreviewSettingsSwitchRow("Mica 与亚克力模糊", "启用官方 RenderEffect / Haze 背景材质", true)
-                FluentDivider()
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FluentText("动画曲线预设", style = FluentTheme.typography.bodyStrong, color = colors.textPrimary)
-                    FluentPivotTabs(tabs = listOf("Fluent 2", "轻快弹簧", "柔和疾速", "MeiloX"), selectedIndex = 3, onSelect = {})
-                }
-            }
-        }
-        FluentSectionHeader(title = "歌词设置", icon = FluentIcons.Lyrics)
-        FluentCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                PreviewSettingsSwitchRow("显示翻译歌词", "在原文下方同步呈现译文", true)
-                FluentDivider()
-                PreviewSettingsSwitchRow("歌词混色与距离模糊", "非当前句按距离柔和虚化并融合主题色", true)
-            }
+fun PreviewF4b_ViperEqDrawerVertical() {
+    val isDark = (LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    AllStatesShell(dark = isDark) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(FluentTheme.colors.micaBase)
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            ViperEqEditorContent(
+                config = previewViperEqConfig(),
+                orientation = ViperEqLayoutOrientation.VERTICAL,
+                onSelectOrientation = {},
+                onUpdateBand = { _, _ -> },
+                onSelectBandCount = {},
+                onResetBands = {},
+            )
         }
     }
 }
 
-@Preview(name = "F8b · 设置-存储与关于-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
+@Preview(name = "F4d · 图形均衡器抽屉(横条图·深色)", widthDp = 393, heightDp = 640, showBackground = true, uiMode = Configuration.UI_MODE_NIGHT_YES)
 @Composable
-fun PreviewF8b_SettingsStorageAndAbout() {
-    PreviewSettingsScaffold(selectedCategory = SettingsCategory.ABOUT) {
-        FluentSectionHeader(title = "存储与备份", icon = FluentIcons.Storage)
-        FluentSettingsCard(
-            title = "预加载档位 · 均衡",
-            description = "提前预热封面、歌词与下一首取链",
-            leadingIcon = FluentIcons.Flash,
-            trailing = { FluentBadge("均衡") },
-        )
-        FluentSectionHeader(title = "关于与更新", icon = FluentIcons.Info)
-        FluentInfoBar("FluentLyric 是开源免费的软件（AGPL-3.0-only），仓库地址：https://github.com/StoVanil/FluentLyric。", onDismiss = {})
-        FluentAboutPageContent("2.0.6", 26, {}, {}, {}, {}, {})
+fun PreviewF4c_ViperEqDrawerHorizontal() {
+    AllStatesShell(dark = true) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(FluentTheme.colors.micaBase)
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            ViperEqEditorContent(
+                config = previewViperEqConfig(),
+                orientation = ViperEqLayoutOrientation.HORIZONTAL,
+                onSelectOrientation = {},
+                onUpdateBand = { _, _ -> },
+                onSelectBandCount = {},
+                onResetBands = {},
+            )
+        }
     }
+}
+
+@Preview(name = "F5 · 设置-账户管理(自带+VIP+插件)-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
+@Composable
+fun PreviewF5_SettingsAccounts() {
+    RealSettingsPreviewHost(selectedCategory = SettingsCategory.ACCOUNTS)
+}
+
+@Preview(name = "F6 · 设置-插件管理-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
+@Composable
+fun PreviewF6_SettingsPlugins() {
+    RealSettingsPreviewHost(selectedCategory = SettingsCategory.PLUGINS)
+}
+
+@Preview(name = "F7 · 设置-存储与备份(纯净)-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
+@Composable
+fun PreviewF7_SettingsStorage() {
+    RealSettingsPreviewHost(selectedCategory = SettingsCategory.STORAGE)
+}
+
+@Preview(name = "F8 · 设置-关于与更新-手机竖屏", widthDp = 393, heightDp = 852, showBackground = true)
+@Composable
+fun PreviewF8_SettingsAbout() {
+    RealSettingsPreviewHost(selectedCategory = SettingsCategory.ABOUT)
 }
 
 /**

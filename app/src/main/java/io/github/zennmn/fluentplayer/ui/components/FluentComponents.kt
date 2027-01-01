@@ -5,11 +5,24 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -1607,6 +1620,7 @@ fun FluentSwipeSongRow(
     isArchiveStyle: Boolean = true,
     enabled: Boolean = true,
     cornerRadius: Dp = FluentTheme.shapes.cardRadius,
+    cardDeckCutStyle: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -1614,8 +1628,8 @@ fun FluentSwipeSongRow(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val thresholdPx = with(density) { 72.dp.toPx() }
-    val maxOffsetPx = with(density) { 104.dp.toPx() }
+    val thresholdPx = with(density) { (if (cardDeckCutStyle) 68.dp else 72.dp).toPx() }
+    val maxOffsetPx = with(density) { (if (cardDeckCutStyle) 118.dp else 104.dp).toPx() }
     val offsetX = remember(itemKey) { Animatable(0f) }
     var triggeredRightHaptic by remember(itemKey) { mutableStateOf(false) }
     var triggeredLeftHaptic by remember(itemKey) { mutableStateOf(false) }
@@ -1624,13 +1638,31 @@ fun FluentSwipeSongRow(
     val allowRight = enabled && canSwipeRight && onSwipeRight != null
     val allowLeft = enabled && canSwipeLeft && onSwipeLeft != null
     val shape = RoundedCornerShape(cornerRadius)
+    val dx = offsetX.value
+    val deckProgress = if (cardDeckCutStyle) (dx / thresholdPx).coerceIn(-1.4f, 1.4f) else 0f
+    val absDeckProgress = abs(deckProgress).coerceIn(0f, 1f)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape),
+            .then(if (cardDeckCutStyle) Modifier else Modifier.clip(shape)),
     ) {
-        val dx = offsetX.value
+        if (cardDeckCutStyle && abs(dx) > 1.5f) {
+            // Stacked deck backing card silhouette (Figure 1 physical card cut feel)
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        val s = 0.96f + 0.04f * absDeckProgress
+                        scaleX = s
+                        scaleY = s
+                        rotationZ = -deckProgress * 2.2f
+                    }
+                    .clip(shape)
+                    .background(colors.layerFill, shape)
+                    .border(1.dp, colors.cardStroke, shape),
+            )
+        }
         if (dx > 2f && allowRight) {
             val progress = (dx / thresholdPx).coerceIn(0f, 1f)
             val iconScale = 0.8f + 0.28f * progress
@@ -1698,9 +1730,33 @@ fun FluentSwipeSongRow(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .clip(shape)
+                .graphicsLayer {
+                    if (cardDeckCutStyle) {
+                        translationX = dx
+                        translationY = -absDeckProgress * 8.dp.toPx()
+                        rotationZ = deckProgress * 9.5f
+                        val scale = 1f + absDeckProgress * 0.025f
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0.5f, 0.88f)
+                        shadowElevation = absDeckProgress * 14.dp.toPx()
+                        this.shape = shape
+                        clip = true
+                    } else {
+                        translationX = dx
+                    }
+                }
+                .then(if (cardDeckCutStyle) Modifier else Modifier.clip(shape))
                 .background(opaqueCardBg, shape)
+                .then(
+                    if (cardDeckCutStyle && abs(dx) > 1.5f) {
+                        Modifier.border(
+                            width = 1.dp,
+                            color = colors.cardStroke.copy(alpha = 0.85f),
+                            shape = shape,
+                        )
+                    } else Modifier,
+                )
                 .then(
                     if (allowRight || allowLeft) {
                         Modifier.pointerInput(itemKey, allowRight, allowLeft) {
@@ -1736,16 +1792,28 @@ fun FluentSwipeSongRow(
                                         when {
                                             allowRight && finalDx >= thresholdPx -> {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                offsetX.animateTo(0f, tween(200, easing = FluentEasing.Standard))
+                                                offsetX.animateTo(
+                                                    0f,
+                                                    if (cardDeckCutStyle) spring(dampingRatio = 0.72f, stiffness = 380f)
+                                                    else tween(200, easing = FluentEasing.Standard),
+                                                )
                                                 latestRight?.invoke()
                                             }
                                             allowLeft && finalDx <= -thresholdPx -> {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                offsetX.animateTo(0f, tween(200, easing = FluentEasing.Standard))
+                                                offsetX.animateTo(
+                                                    0f,
+                                                    if (cardDeckCutStyle) spring(dampingRatio = 0.72f, stiffness = 380f)
+                                                    else tween(200, easing = FluentEasing.Standard),
+                                                )
                                                 latestLeft?.invoke()
                                             }
                                             else -> {
-                                                offsetX.animateTo(0f, tween(180, easing = FluentEasing.Standard))
+                                                offsetX.animateTo(
+                                                    0f,
+                                                    if (cardDeckCutStyle) spring(dampingRatio = 0.76f, stiffness = 420f)
+                                                    else tween(180, easing = FluentEasing.Standard),
+                                                )
                                             }
                                         }
                                     }
@@ -1753,7 +1821,13 @@ fun FluentSwipeSongRow(
                                 onDragCancel = {
                                     triggeredRightHaptic = false
                                     triggeredLeftHaptic = false
-                                    scope.launch { offsetX.animateTo(0f, tween(180, easing = FluentEasing.Standard)) }
+                                    scope.launch {
+                                        offsetX.animateTo(
+                                            0f,
+                                            if (cardDeckCutStyle) spring(dampingRatio = 0.76f, stiffness = 420f)
+                                            else tween(180, easing = FluentEasing.Standard),
+                                        )
+                                    }
                                 },
                             )
                         }
@@ -1769,6 +1843,180 @@ fun FluentSwipeSongRow(
  * In-place inline undo card shown after swiping a track or playlist to archive.
  * Supports both row cards and compact square grid cards.
  */
+/**
+ * Unified global pull-to-refresh indicator matching the Artist / User detail profile page aesthetic:
+ * 36dp circular frosted dark pill with a smooth progressive / spinning ring arc.
+ */
+@Composable
+fun FluentUnifiedPullToRefreshIndicator(
+    progress: Float,
+    isRefreshing: Boolean,
+    spinAngle: Float,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FluentTheme.colors
+    val alpha = progress.coerceIn(0f, 1f)
+    if (alpha <= 0.02f && !isRefreshing) return
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .graphicsLayer {
+                this.alpha = if (isRefreshing) 1f else alpha
+                val s = 0.80f + 0.20f * (if (isRefreshing) 1f else alpha)
+                scaleX = s
+                scaleY = s
+            }
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.54f))
+            .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(18.dp)) {
+            val stroke = 2.2.dp.toPx()
+            drawArc(
+                color = Color.White.copy(alpha = 0.22f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+            val startAngle = if (isRefreshing) spinAngle else -90f + progress * 120f
+            val sweep = if (isRefreshing) 110f else (progress * 300f).coerceIn(20f, 300f)
+            drawArc(
+                color = if (isRefreshing || progress >= 1f) colors.accentLight else Color.White,
+                startAngle = startAngle,
+                sweepAngle = sweep,
+                useCenter = false,
+                style = Stroke(width = stroke, cap = StrokeCap.Round),
+            )
+        }
+    }
+}
+
+/**
+ * Unified global pull-to-refresh container using the Artist/User profile spring physics & circular ring indicator.
+ */
+@Composable
+fun FluentUnifiedPullToRefreshContainer(
+    isRefreshing: Boolean,
+    canPullToRefresh: () -> Boolean,
+    indicatorTopPad: Dp,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val triggerPx = with(density) { 68.dp.toPx() }
+    val maxPullPx = with(density) { 140.dp.toPx() }
+    val holdPx = with(density) { 54.dp.toPx() }
+    val pullOffset = remember { Animatable(0f) }
+    var userTriggeredRefresh by remember { mutableStateOf(false) }
+    var crossedThreshold by remember { mutableStateOf(false) }
+
+    val latestCanPull by rememberUpdatedState(canPullToRefresh)
+    val latestOnRefresh by rememberUpdatedState(onRefresh)
+
+    LaunchedEffect(isRefreshing, userTriggeredRefresh) {
+        if (!isRefreshing && userTriggeredRefresh) {
+            userTriggeredRefresh = false
+            crossedThreshold = false
+            pullOffset.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 360f))
+        }
+    }
+
+    val pullConnection = remember(triggerPx, maxPullPx, holdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < 0f && pullOffset.value > 0f && !userTriggeredRefresh) {
+                    val cur = pullOffset.value
+                    val next = (cur + available.y).coerceAtLeast(0f)
+                    val consumedY = next - cur
+                    if (next < triggerPx) crossedThreshold = false
+                    scope.launch { pullOffset.snapTo(next) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && !userTriggeredRefresh && latestCanPull()) {
+                    val resistance = 1f - (pullOffset.value / (maxPullPx * 1.45f)).coerceIn(0f, 0.72f)
+                    val next = (pullOffset.value + available.y * 0.58f * resistance).coerceIn(0f, maxPullPx)
+                    if (next >= triggerPx && !crossedThreshold) {
+                        crossedThreshold = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    } else if (next < triggerPx) {
+                        crossedThreshold = false
+                    }
+                    scope.launch { pullOffset.snapTo(next) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!userTriggeredRefresh && pullOffset.value > 0f) {
+                    if (pullOffset.value >= triggerPx) {
+                        userTriggeredRefresh = true
+                        latestOnRefresh()
+                        pullOffset.animateTo(holdPx, spring(dampingRatio = 0.72f, stiffness = 360f))
+                        delay(420L)
+                        if (!isRefreshing && userTriggeredRefresh) {
+                            userTriggeredRefresh = false
+                            crossedThreshold = false
+                            pullOffset.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 360f))
+                        }
+                    } else {
+                        crossedThreshold = false
+                        pullOffset.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 360f))
+                    }
+                    return Velocity(0f, available.y)
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val spinTransition = rememberInfiniteTransition(label = "unifiedPullSpin")
+    val infiniteAngle by spinTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(720, easing = LinearEasing), RepeatMode.Restart),
+        label = "unifiedPullSpinAngle",
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .nestedScroll(pullConnection),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { translationY = pullOffset.value * 0.55f },
+        ) {
+            content()
+        }
+
+        if (pullOffset.value > 1f || userTriggeredRefresh) {
+            val progress = (pullOffset.value / triggerPx).coerceIn(0f, 1f)
+            FluentUnifiedPullToRefreshIndicator(
+                progress = progress,
+                isRefreshing = userTriggeredRefresh,
+                spinAngle = infiniteAngle,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = indicatorTopPad + 8.dp)
+                    .graphicsLayer {
+                        translationY = (pullOffset.value * 0.30f) - 8.dp.toPx()
+                    },
+            )
+        }
+    }
+}
+
 @Composable
 fun FluentInlineArchiveUndoCard(
     title: String,

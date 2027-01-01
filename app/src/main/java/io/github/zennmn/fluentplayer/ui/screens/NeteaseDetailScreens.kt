@@ -56,6 +56,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.chrisbanes.haze.rememberHazeState
+import io.github.zennmn.fluentplayer.ui.components.FluentAcrylicSurface
+import io.github.zennmn.fluentplayer.ui.components.conditionalHazeSource
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
@@ -1032,6 +1035,7 @@ fun AlbumDetailScreen(
     }
 
     val albumDarkBase = lerp(Color(0xFF060A12), seedColor ?: Color(0xFF0D2840), 0.28f)
+    val albumHazeState = rememberHazeState()
     val listState = rememberLazyListState()
     val pullOffset = remember { Animatable(0f) }
     var showSearchBar by remember(detail.album.id) { mutableStateOf(false) }
@@ -1384,6 +1388,7 @@ fun AlbumDetailScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(heroHeightDp + with(density) { (pullOffset.value - scrollPx.coerceAtMost(heroHeightPx * 0.7f)).coerceAtLeast(-heroHeightPx * 0.7f).toDp() })
+                .conditionalHazeSource(albumHazeState)
                 .clipToBounds()
                 .zIndex(0f),
         ) {
@@ -1441,18 +1446,7 @@ fun AlbumDetailScreen(
             ),
         ) {
             item(key = "album_hero_spacer") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            top = if (activeStyle == AlbumDetailStyle.CARD_HERO) statusTopDp + 64.dp + with(density) { pullOffset.value.toDp() }
-                            else heroHeightDp - 150.dp + with(density) { pullOffset.value.toDp() },
-                            start = 20.dp,
-                            end = 20.dp,
-                        ),
-                    horizontalAlignment = if (activeStyle == AlbumDetailStyle.CARD_HERO) Alignment.CenterHorizontally else Alignment.Start,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
+                val heroBodyContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
                     if (activeStyle == AlbumDetailStyle.CARD_HERO) {
                         Box(
                             modifier = Modifier
@@ -1579,7 +1573,56 @@ fun AlbumDetailScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.height(10.dp))
+                }
+                if (activeStyle == AlbumDetailStyle.CARD_HERO) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                top = statusTopDp + 64.dp + with(density) { pullOffset.value.toDp() },
+                                start = 16.dp,
+                                end = 16.dp,
+                                bottom = 10.dp,
+                            ),
+                    ) {
+                        val cardShape = RoundedCornerShape(20.dp)
+                        FluentAcrylicSurface(
+                            acrylicEnabled = true,
+                            hazeState = albumHazeState,
+                            blurRadius = 28.dp,
+                            tintColor = albumDarkBase.copy(alpha = 0.44f),
+                            showTopHighlight = true,
+                            showBottomDivider = false,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .border(1.dp, Color.White.copy(alpha = 0.18f), cardShape),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                content = heroBodyContent,
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                top = heroHeightDp - 150.dp + with(density) { pullOffset.value.toDp() },
+                                start = 20.dp,
+                                end = 20.dp,
+                            ),
+                        horizontalAlignment = Alignment.Start,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        heroBodyContent()
+                        Spacer(Modifier.height(10.dp))
+                    }
                 }
             }
 
@@ -1762,24 +1805,32 @@ fun AlbumDetailScreen(
 
         // Sticky blurred header bar backing (appears as user scrolls past hero cover)
         if (stickyRatio > 0.02f) {
-            Box(
+            FluentAcrylicSurface(
+                acrylicEnabled = true,
+                hazeState = albumHazeState,
+                blurRadius = 26.dp,
+                tintColor = albumDarkBase.copy(alpha = stickyRatio * 0.68f),
+                showTopHighlight = false,
+                showBottomDivider = false,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp + statusTopDp)
-                    .background(albumDarkBase.copy(alpha = stickyRatio * 0.92f))
+                    .graphicsLayer { alpha = stickyRatio }
                     .zIndex(2f),
             ) {
-                FluentText(
-                    text = detail.album.name,
-                    style = FluentTheme.typography.bodyStrong.copy(fontSize = 16.sp),
-                    color = Color.White.copy(alpha = stickyRatio),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 68.dp, end = 152.dp, bottom = 15.dp)
-                        .graphicsLayer { translationY = (1f - stickyRatio) * 14f },
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    FluentText(
+                        text = detail.album.name,
+                        style = FluentTheme.typography.bodyStrong.copy(fontSize = 16.sp),
+                        color = Color.White.copy(alpha = stickyRatio),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 68.dp, end = 152.dp, bottom = 15.dp)
+                            .graphicsLayer { translationY = (1f - stickyRatio) * 14f },
+                    )
+                }
             }
         }
 

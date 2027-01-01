@@ -97,8 +97,19 @@ object MyGoPluginParser {
         val playback = (obj["playback"] as? JsonPrimitive)?.contentOrNull?.trim().takeIf { !it.isNullOrEmpty() } ?: "stream"
         val permsObj = obj["permissions"] as? JsonObject
         val domains = (permsObj?.get("network") as? JsonArray)
-            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()?.removePrefix("*.") }
-            ?.filter { it.isNotEmpty() && !isPrivateOrLocalHost(it) }
+            ?.mapNotNull { el ->
+                val raw = (el as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase().orEmpty()
+                if (raw.isEmpty()) return@mapNotNull null
+                if (raw == "*" || raw == "https://*" || raw == "http://*") return@mapNotNull "*"
+                val cleaned = raw
+                    .removePrefix("https://")
+                    .removePrefix("http://")
+                    .substringBefore("/")
+                    .substringBefore(":")
+                    .removePrefix("*.")
+                    .trim()
+                cleaned.takeIf { it.isNotEmpty() && !isPrivateOrLocalHost(it) }
+            }
             ?.distinct()
             .orEmpty()
         val headersObj = obj["requestHeaders"] as? JsonObject
@@ -154,6 +165,14 @@ object MyGoPluginParser {
      */
     fun transformEsmToSandboxCjs(code: String): String {
         var out = code
+        // Static imports -> CommonJS require shims so QuickJS never fails with SyntaxError
+        out = Regex("""(?m)^\s*import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"]([^'"]+)['"]\s*;?""")
+            .replace(out) { m -> "var ${m.groupValues[1]} = require('${m.groupValues[2]}');" }
+        out = Regex("""(?m)^\s*import\s*\*\s*as\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+['"]([^'"]+)['"]\s*;?""")
+            .replace(out) { m -> "var ${m.groupValues[1]} = require('${m.groupValues[2]}');" }
+        out = Regex("""(?m)^\s*import\s*\{([^}]+)\}\s*from\s+['"]([^'"]+)['"]\s*;?""")
+            .replace(out) { m -> "var {${m.groupValues[1]}} = require('${m.groupValues[2]}');" }
+        out = Regex("""(?m)^\s*import\s+['"]([^'"]+)['"]\s*;?""").replace(out, "")
         // Named async/sync function exports -> exports.name = ...
         out = Regex("""(?m)^\s*export\s+async\s+function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(""")
             .replace(out) { m -> "exports.${m.groupValues[1]} = async function ${m.groupValues[1]}(" }
@@ -203,7 +222,9 @@ object MyGoPluginParser {
             ?: files.entries.firstOrNull { it.key.endsWith("/${manifest.main}") || it.key == manifest.main }?.value
             ?: throw IllegalArgumentException("压缩包内未找到入口脚本 ${manifest.main}")
         val transformed = transformEsmToSandboxCjs(rawCode)
-        val mergedDomains = (manifest.networkDomains + ScriptSourceSecurity.extractDeclaredDomains(rawCode)).distinct()
+        val mergedDomains = (manifest.networkDomains + ScriptSourceSecurity.extractDeclaredDomains(rawCode))
+            .distinct()
+            .ifEmpty { listOf("*") }
         ScriptSourceRecord(
             id = "mygo_${manifest.id}",
             name = manifest.name,
@@ -270,6 +291,9 @@ object ScriptSourceSecurity {
         require(host.isNotEmpty()) { "脚本请求缺少域名" }
         require(!isPrivateOrLocalHost(host)) { "已拦截脚本访问内网/本机地址：$host" }
         val normalizedAllow = allowedDomains.map { it.trim().lowercase().removePrefix("*.") }.filter { it.isNotEmpty() }
+        if ("*" in normalizedAllow) {
+            return@runCatching URL(urlStr.trim())
+        }
         require(normalizedAllow.isNotEmpty()) { "该脚本未声明允许访问的域名" }
         val permitted = normalizedAllow.any { allow -> host == allow || host.endsWith(".$allow") }
         require(permitted) { "已拦截未授权脚本域名：$host" }
@@ -407,9 +431,19 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
                         val urlStr = args.getOrNull(0)?.toString().orEmpty()
                         val method = args.getOrNull(1)?.toString()?.uppercase()?.ifBlank { "GET" } ?: "GET"
                         val body = args.getOrNull(2)?.toString()
+                        val headersJson = args.getOrNull(3)?.toString().orEmpty()
+                        val extraHeaders = LinkedHashMap<String, String>(record.requestHeaders)
+                        if (headersJson.isNotBlank() && headersJson != "{}") {
+                            runCatching {
+                                json.parseToJsonElement(headersJson).jsonObject.forEach { (k, v) ->
+                                    val s = (v as? JsonPrimitive)?.contentOrNull
+                                    if (k.isNotBlank() && !s.isNullOrBlank()) extraHeaders[k] = s
+                                }
+                            }
+                        }
                         val validated = ScriptSourceSecurity.validateScriptRequestUrl(urlStr, record.allowedDomains)
                             .getOrThrow()
-                        executeWhitelistedHttp(validated, method, body, record.requestHeaders)
+                        executeWhitelistedHttp(validated, method, body, extraHeaders)
                     }
                     quickJs.function("fluentBase64Encode") { args ->
                         val text = args.getOrNull(0)?.toString().orEmpty()
@@ -478,11 +512,41 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
         payloadJson: String,
     ): String {
         val safePayload = payloadJson.replace("\\", "\\\\").replace("'", "\\'")
+        val settingsObjJson = buildJsonObject {
+            record.settingsValues.forEach { (k, v) -> put(k, v) }
+        }.toString().replace("\\", "\\\\").replace("'", "\\'")
         val prelude = """
             var __fluentListeners = {};
             var __fluentInitSources = {};
+            var __fluentStorage = {};
+            var __fluentSettings = JSON.parse('$settingsObjJson');
             var module = { exports: {} };
             var exports = module.exports;
+            if (typeof globalThis.console === 'undefined') {
+                globalThis.console = { log: function(){}, warn: function(){}, error: function(){}, info: function(){}, debug: function(){} };
+            }
+            if (typeof globalThis.btoa !== 'function') {
+                globalThis.btoa = function(str) { return fluentBase64Encode(String(str)); };
+            }
+            if (typeof globalThis.URLSearchParams !== 'function') {
+                globalThis.URLSearchParams = function(init) {
+                    this._pairs = [];
+                    if (init && typeof init === 'object') {
+                        Object.keys(init).forEach(function(k) { this._pairs.push([k, String(init[k])]); }, this);
+                    } else if (typeof init === 'string') {
+                        init.replace(/^\?/, '').split('&').forEach(function(part) {
+                            if (!part) return;
+                            var idx = part.indexOf('=');
+                            if (idx >= 0) this._pairs.push([decodeURIComponent(part.slice(0, idx)), decodeURIComponent(part.slice(idx + 1))]);
+                            else this._pairs.push([decodeURIComponent(part), '']);
+                        }, this);
+                    }
+                    this.append = function(k, v) { this._pairs.push([String(k), String(v)]); };
+                    this.set = function(k, v) { this._pairs = this._pairs.filter(function(p) { return p[0] !== String(k); }); this._pairs.push([String(k), String(v)]); };
+                    this.get = function(k) { var f = this._pairs.find(function(p) { return p[0] === String(k); }); return f ? f[1] : null; };
+                    this.toString = function() { return this._pairs.map(function(p) { return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]); }).join('&'); };
+                };
+            }
             globalThis.definePlugin = function(pluginDef) {
                 if (pluginDef && typeof pluginDef === 'object') {
                     module.exports = pluginDef;
@@ -490,22 +554,37 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
                 return pluginDef;
             };
             globalThis.host = {
-                settings: {},
+                settings: __fluentSettings,
+                setting: function(key, fallback) {
+                    if (Object.prototype.hasOwnProperty.call(__fluentSettings, key) && __fluentSettings[key] !== '') {
+                        return __fluentSettings[key];
+                    }
+                    return fallback;
+                },
+                t: function(key, fallback) { return fallback || key; },
+                storage: {
+                    get: function(key, fallback) { return Object.prototype.hasOwnProperty.call(__fluentStorage, key) ? __fluentStorage[key] : fallback; },
+                    set: function(key, val) { __fluentStorage[key] = val; },
+                    delete: function(key) { delete __fluentStorage[key]; }
+                },
                 http: {
                     request: async function(url, options) {
                         const method = (options && options.method) ? options.method : 'GET';
                         const body = (options && options.body) ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)) : '';
-                        return JSON.parse(await fluentHttpRequest(url, method, body));
+                        const hdrs = (options && options.headers) ? JSON.stringify(options.headers) : '{}';
+                        return JSON.parse(await fluentHttpRequest(String(url), method, body, hdrs));
                     }
                 }
             };
             globalThis.fetch = async function(url, options) {
                 const method = (options && options.method) ? options.method : 'GET';
                 const body = (options && options.body) ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)) : '';
-                const res = JSON.parse(await fluentHttpRequest(String(url), method, body));
+                const hdrs = (options && options.headers) ? JSON.stringify(options.headers) : '{}';
+                const res = JSON.parse(await fluentHttpRequest(String(url), method, body, hdrs));
                 return {
                     ok: res.statusCode >= 200 && res.statusCode < 300,
                     status: res.statusCode,
+                    headers: { get: function() { return ''; } },
                     text: async function() { return String(res.body || ''); },
                     json: async function() { return JSON.parse(res.body || '{}'); }
                 };
@@ -513,14 +592,16 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
             function require(name) {
                 if (name === 'axios') {
                     return {
-                        get: async function(url) {
-                            const res = JSON.parse(await fluentHttpRequest(url, 'GET', ''));
+                        get: async function(url, cfg) {
+                            const hdrs = (cfg && cfg.headers) ? JSON.stringify(cfg.headers) : '{}';
+                            const res = JSON.parse(await fluentHttpRequest(url, 'GET', '', hdrs));
                             let data = res.body;
                             try { data = JSON.parse(res.body); } catch (_) {}
                             return { status: res.statusCode, data: data };
                         },
-                        post: async function(url, body) {
-                            const res = JSON.parse(await fluentHttpRequest(url, 'POST', JSON.stringify(body || {})));
+                        post: async function(url, body, cfg) {
+                            const hdrs = (cfg && cfg.headers) ? JSON.stringify(cfg.headers) : '{}';
+                            const res = JSON.parse(await fluentHttpRequest(url, 'POST', JSON.stringify(body || {}), hdrs));
                             let data = res.body;
                             try { data = JSON.parse(res.body); } catch (_) {}
                             return { status: res.statusCode, data: data };
@@ -549,7 +630,8 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
                 request: function(url, options, callback) {
                     const method = (options && options.method) ? options.method : 'GET';
                     const body = (options && options.body) ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)) : '';
-                    fluentHttpRequest(url, method, body).then(function(raw) {
+                    const hdrs = (options && options.headers) ? JSON.stringify(options.headers) : '{}';
+                    fluentHttpRequest(url, method, body, hdrs).then(function(raw) {
                         const parsed = JSON.parse(raw);
                         let respBody = parsed.body;
                         try { respBody = JSON.parse(parsed.body); } catch (_) {}
@@ -567,21 +649,31 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
             };
         """.trimIndent()
 
+        val isMyGo = record.format == ScriptSourceFormat.MYGO_PLUGIN
         val driver = """
             (async function() {
                 const payload = JSON.parse('$safePayload');
                 if ('$action' === 'resolveMusicUrl') {
-                    const mygoStreamFn = module.exports.getStreamUrl || module.exports.stream;
+                    const mygoStreamFn = module.exports.stream || module.exports.getStream || module.exports.getStreamUrl || module.exports.resolveStream;
                     if (typeof mygoStreamFn === 'function') {
-                        const res = await mygoStreamFn(payload.id, {
+                        const trackObj = {
                             id: payload.id,
                             title: payload.title,
                             artist: payload.artist,
                             album: payload.album,
                             quality: payload.quality
-                        });
-                        const resolvedUrl = typeof res === 'string' ? res : ((res && res.url) || '');
-                        return JSON.stringify({ url: String(resolvedUrl || ''), quality: payload.quality, durationMs: 0 });
+                        };
+                        let res;
+                        try {
+                            res = ${if (isMyGo) "await mygoStreamFn(trackObj)" else "await mygoStreamFn(payload.id, trackObj)"};
+                        } catch (_) {
+                            res = await mygoStreamFn(payload.id, trackObj);
+                        }
+                        if (!res) {
+                            res = await mygoStreamFn(payload.id, trackObj);
+                        }
+                        const resolvedUrl = typeof res === 'string' ? res : ((res && (res.url || res.streamUrl || res.src)) || '');
+                        return JSON.stringify({ url: String(resolvedUrl || ''), quality: payload.quality, durationMs: Number((res && res.durationMs) || 0) });
                     }
                     if (typeof module.exports.getMediaSource === 'function') {
                         const res = await module.exports.getMediaSource({
@@ -610,20 +702,34 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
                         });
                         return JSON.stringify({ url: String(url || ''), quality: payload.quality, durationMs: 0 });
                     }
-                    throw new Error('脚本未实现 getStreamUrl / getMediaSource 或 lx.on(request)');
+                    throw new Error('脚本未实现 stream / getStreamUrl / getMediaSource 或 lx.on(request)');
                 }
                 if ('$action' === 'searchTracks') {
                     if (typeof module.exports.search === 'function') {
-                        const res = await module.exports.search(payload.query, 1, 'music');
-                        const list = Array.isArray(res) ? res : ((res && (res.tracks || res.items || res.data)) || []);
+                        let res = null;
+                        if (${if (isMyGo) "true" else "false"}) {
+                            try {
+                                res = await module.exports.search({ query: payload.query, kind: 'tracks', offset: 0, limit: payload.limit || 20 });
+                            } catch (_) {}
+                            if (!res || (Array.isArray(res) && res.length === 0) || (typeof res === 'object' && !Array.isArray(res) && !(res.tracks && res.tracks.length) && !(res.items && res.items.length) && !(res.data && res.data.length))) {
+                                try {
+                                    res = await module.exports.search(payload.query, 1, 'music');
+                                } catch (_) {}
+                            }
+                        } else {
+                            res = await module.exports.search(payload.query, 1, 'music');
+                        }
+                        const list = Array.isArray(res) ? res : ((res && (res.tracks || res.items || res.data || res.songs)) || []);
                         const normalized = list.slice(0, payload.limit || 20).map(function(item) {
+                            const rawDur = Number((item && (item.durationMs || item.duration || item.interval || 0)) || 0);
+                            const durMs = rawDur > 0 && rawDur < 10000 ? rawDur * 1000 : rawDur;
                             return {
                                 id: String((item && (item.id || item.songmid)) || ''),
                                 title: String((item && (item.title || item.name)) || ''),
-                                artist: String((item && (item.artist || (Array.isArray(item.artists) ? item.artists.join(' / ') : item.artists))) || ''),
-                                album: String((item && (item.album || item.albumName)) || ''),
-                                artworkUrl: String((item && (item.artworkUrl || item.cover || item.coverUrl || item.artwork)) || ''),
-                                durationMs: Number((item && (item.durationMs || (item.duration ? item.duration * 1000 : 0))) || 0)
+                                artist: String((item && (item.artist || (Array.isArray(item.artists) ? item.artists.map(function(a) { return typeof a === 'string' ? a : (a && a.name) || ''; }).filter(Boolean).join(' / ') : (typeof item.artists === 'object' && item.artists ? item.artists.name : item.artists)))) || ''),
+                                album: String((item && (item.album && typeof item.album === 'object' ? (item.album.name || item.album.title || '') : (item.album || item.albumName))) || ''),
+                                artworkUrl: String((item && (item.imageUrl || item.artworkUrl || item.cover || item.coverUrl || item.artwork || item.pic)) || ''),
+                                durationMs: durMs
                             };
                         });
                         return JSON.stringify(normalized);
@@ -631,9 +737,15 @@ object QuickJsScriptExecutor : ScriptRuntimeRunner {
                     return '[]';
                 }
                 if ('$action' === 'fetchLyrics') {
-                    const lyricFn = module.exports.lyrics || module.exports.getLyrics || module.exports.getLyric;
+                    const lyricFn = module.exports.getLyrics || module.exports.lyrics || module.exports.getLyric;
                     if (typeof lyricFn === 'function') {
-                        const res = await lyricFn(payload.id, { id: payload.id, title: payload.title, artist: payload.artist });
+                        const trackObj = { id: payload.id, title: payload.title, artist: payload.artist };
+                        let res = null;
+                        try {
+                            res = ${if (isMyGo) "await lyricFn(trackObj)" else "await lyricFn(payload.id, trackObj)"};
+                        } catch (_) {
+                            res = await lyricFn(payload.id, trackObj);
+                        }
                         if (typeof res === 'string') return JSON.stringify({ rawLrc: res, translation: '' });
                         if (res && typeof res === 'object') {
                             return JSON.stringify({
@@ -711,6 +823,8 @@ class SandboxedScriptRunner(
                                     putStringArrayList(ScriptSourceSandboxService.KEY_DOMAINS, ArrayList(record.allowedDomains))
                                     putStringArrayList(ScriptSourceSandboxService.KEY_HEADER_KEYS, ArrayList(record.requestHeaders.keys))
                                     putStringArrayList(ScriptSourceSandboxService.KEY_HEADER_VALS, ArrayList(record.requestHeaders.values))
+                                    putStringArrayList(ScriptSourceSandboxService.KEY_SETTING_KEYS, ArrayList(record.settingsValues.keys))
+                                    putStringArrayList(ScriptSourceSandboxService.KEY_SETTING_VALS, ArrayList(record.settingsValues.values))
                                     putString(ScriptSourceSandboxService.KEY_QUALITY, qualityLevel)
                                     putString(ScriptSourceSandboxService.KEY_QUERY, query)
                                     putInt(ScriptSourceSandboxService.KEY_LIMIT, limit)
@@ -792,6 +906,7 @@ class SandboxedScriptRunner(
                 title = title,
                 artist = (o["artist"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                 album = (o["album"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                artworkUrl = (o["artworkUrl"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
                 durationMs = (o["durationMs"] as? JsonPrimitive)?.longOrNull ?: 0L,
             )
         }
@@ -867,6 +982,11 @@ class ScriptSourceStore(context: Context) {
                     val s = (v as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
                     k to s
                 }?.toMap().orEmpty()
+                val settingsObj = o["settingsValues"] as? JsonObject
+                val settingsValues = settingsObj?.entries?.mapNotNull { (k, v) ->
+                    val s = (v as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                    k to s
+                }?.toMap().orEmpty()
                 ScriptSourceRecord(
                     id = id,
                     name = o.str("name").ifBlank { "脚本音源" },
@@ -880,6 +1000,7 @@ class ScriptSourceStore(context: Context) {
                     repoUrl = o.str("repoUrl"),
                     requestHeaders = headers,
                     settingsSchemaJson = o.str("settingsSchemaJson"),
+                    settingsValues = settingsValues,
                 )
             }.sortedBy { it.priority }
         }.getOrDefault(emptyList())
@@ -905,6 +1026,12 @@ class ScriptSourceStore(context: Context) {
                                 "requestHeaders",
                                 buildJsonObject {
                                     r.requestHeaders.forEach { (k, v) -> put(k, v) }
+                                },
+                            )
+                            put(
+                                "settingsValues",
+                                buildJsonObject {
+                                    r.settingsValues.forEach { (k, v) -> put(k, v) }
                                 },
                             )
                             put(

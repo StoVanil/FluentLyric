@@ -135,8 +135,8 @@ fun Preview1_SettingsBasicAndComboBox() {
                         },
                     )
                     FluentSettingsCard(
-                        title = "启用抬高标题栏（图四）",
-                        description = "关闭后全局使用图五紧凑收起标题栏",
+                        title = "启用抬高标题栏",
+                        description = "关闭后全局使用紧凑收起标题栏",
                         leadingIcon = FluentIcons.Image,
                         trailing = {
                             FluentWinUiToggleSwitch(checked = true, onCheckedChange = {})

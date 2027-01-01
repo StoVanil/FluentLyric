@@ -121,6 +121,14 @@ object FluentIcons {
         ))
     }
 
+    // 3 horizontal bars + music note matching Figure 1 song recognition button
+    val SongRecognize: ImageVector by lazy {
+        officialIcon("FluentSongRecognize", listOf(
+            "M3.5 6.25h6.5a1.1 1.1 0 1 1 0 2.2H3.5a1.1 1.1 0 1 1 0-2.2zM3.5 10.7h5.2a1.1 1.1 0 1 1 0 2.2H3.5a1.1 1.1 0 1 1 0-2.2zM3.5 15.15h4a1.1 1.1 0 1 1 0 2.2h-4a1.1 1.1 0 1 1 0-2.2z",
+            "M14.3 5.2v9.45a3.35 3.35 0 1 0 2.2 3.15V8.65l3.6 1.2a1 1 0 0 0 1.3-.95V6.75a1 1 0 0 0-.68-.95l-5.1-1.7A1 1 0 0 0 14.3 5.2z",
+        ))
+    }
+
     // ic_fluent_info_24_regular.xml
     val Info: ImageVector by lazy {
         officialIcon("FluentInfo", listOf(

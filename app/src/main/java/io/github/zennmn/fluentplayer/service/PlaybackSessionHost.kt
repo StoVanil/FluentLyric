@@ -248,20 +248,85 @@ object PlaybackSessionHost {
         private set
 
     @Volatile
+    var usbAudioExclusiveMode: Boolean = false
+        private set
+
+    @Volatile
+    var connectedUsbAudioDeviceName: String? = null
+        private set
+
+    @Volatile
     var activeAudioPipelineStatus: String = "AudioTrack · 标准输出"
         private set
 
     @Volatile
     var onAudioPipelineStatusChanged: ((String) -> Unit)? = null
 
-    fun setInitialAudioPipeline(pipeline: AudioOutputPipeline, exclusiveMode: Boolean) {
+    @Volatile
+    var onUsbAudioDeviceChanged: ((String?) -> Unit)? = null
+
+    fun setInitialAudioPipeline(
+        pipeline: AudioOutputPipeline,
+        exclusiveMode: Boolean,
+        usbExclusiveMode: Boolean = false,
+    ) {
         audioOutputPipeline = pipeline
         aaudioExclusiveMode = exclusiveMode
-        activeAudioPipelineStatus = when (pipeline) {
-            AudioOutputPipeline.AUDIO_TRACK -> "AudioTrack · 标准输出"
-            AudioOutputPipeline.OPENSL_ES -> "OpenSL ES · 等待播放"
-            AudioOutputPipeline.AAUDIO -> if (exclusiveMode) "AAudio · 独占模式（等待播放）" else "AAudio · 共享模式（等待播放）"
+        usbAudioExclusiveMode = usbExclusiveMode
+        activeAudioPipelineStatus = when {
+            usbExclusiveMode -> "USB 独占 · 等待插入 USB 音频设备"
+            pipeline == AudioOutputPipeline.AUDIO_TRACK -> "AudioTrack · 标准输出"
+            pipeline == AudioOutputPipeline.OPENSL_ES -> "OpenSL ES · 等待播放"
+            pipeline == AudioOutputPipeline.AAUDIO -> if (exclusiveMode) "AAudio · 独占模式（等待播放）" else "AAudio · 共享模式（等待播放）"
+            else -> "AudioTrack · 标准输出"
         }
+    }
+
+    fun setUsbAudioExclusiveMode(context: Context, enabled: Boolean) {
+        usbAudioExclusiveMode = enabled
+        val appCtx = context.applicationContext
+        if (enabled) {
+            UsbAudioDeviceMonitor.startMonitoring(appCtx) { usbDevice ->
+                val name = UsbAudioDeviceMonitor.deviceDisplayName(usbDevice)
+                connectedUsbAudioDeviceName = name
+                mainHandler.post { onUsbAudioDeviceChanged?.invoke(name) }
+                applyUsbRouting(appCtx, usbDevice, name)
+            }
+        } else {
+            UsbAudioDeviceMonitor.stopMonitoring()
+            connectedUsbAudioDeviceName = null
+            mainHandler.post { onUsbAudioDeviceChanged?.invoke(null) }
+            activeNativeSink?.setPreferredDevice(null)
+            exoPlayer?.setPreferredAudioDevice(null)
+            reconfigureAudioPipeline(appCtx, audioOutputPipeline, aaudioExclusiveMode)
+        }
+    }
+
+    private fun applyUsbRouting(
+        appCtx: Context,
+        usbDevice: android.media.AudioDeviceInfo?,
+        deviceName: String?,
+    ) {
+        if (!usbAudioExclusiveMode) return
+        if (usbDevice == null) {
+            activeNativeSink?.setPreferredDevice(null)
+            exoPlayer?.setPreferredAudioDevice(null)
+            updatePipelineStatus("USB 独占 · 未检测到 USB 音频设备，使用 ${audioOutputPipeline.label}")
+            return
+        }
+        val targetPipeline = if (FluentNativeAudioBridge.isNativeAvailable) {
+            AudioOutputPipeline.AAUDIO
+        } else {
+            audioOutputPipeline
+        }
+        val targetExclusive = targetPipeline == AudioOutputPipeline.AAUDIO
+        if (audioOutputPipeline != targetPipeline || aaudioExclusiveMode != targetExclusive) {
+            reconfigureAudioPipelineInternal(appCtx, targetPipeline, targetExclusive, forceRebuild = false)
+        }
+        activeNativeSink?.setPreferredDevice(usbDevice)
+        exoPlayer?.setPreferredAudioDevice(usbDevice)
+        val suffix = if (targetExclusive) "AAudio 独占直通" else "${targetPipeline.label} 定向输出"
+        updatePipelineStatus("USB 独占 · ${deviceName ?: "USB DAC"} ($suffix)")
     }
 
     private fun updatePipelineStatus(status: String) {
@@ -273,8 +338,15 @@ object PlaybackSessionHost {
         context: Context,
         pipeline: AudioOutputPipeline,
         exclusiveMode: Boolean,
+    ): ExoPlayer = reconfigureAudioPipelineInternal(context, pipeline, exclusiveMode, forceRebuild = false)
+
+    private fun reconfigureAudioPipelineInternal(
+        context: Context,
+        pipeline: AudioOutputPipeline,
+        exclusiveMode: Boolean,
+        forceRebuild: Boolean,
     ): ExoPlayer = synchronized(pipelineSwitchLock) {
-        val changed = audioOutputPipeline != pipeline || aaudioExclusiveMode != exclusiveMode
+        val changed = forceRebuild || audioOutputPipeline != pipeline || aaudioExclusiveMode != exclusiveMode
         audioOutputPipeline = pipeline
         aaudioExclusiveMode = exclusiveMode
         val existing = exoPlayer

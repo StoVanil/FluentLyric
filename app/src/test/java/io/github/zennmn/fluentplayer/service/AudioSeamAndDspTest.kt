@@ -248,10 +248,70 @@ class AudioSeamAndDspTest {
         val incoming = FloatArray(100) { 0.6f }
         val incomingR = incoming.copyOf()
         engine.processBlock(incoming, incomingR, 100)
+        assertTrue(incoming[50].isFinite())
         for (s in incoming) {
             assertTrue(s.isFinite())
             assertTrue("Crossfade peak exceeded bounds: $s", abs(s) <= 1.0f)
         }
         assertTrue(!engine.isCrossfadeActive())
+    }
+
+    @Test
+    fun viperDspV2_supportsDynamicEqBandsAndModernModulesCleanly() {
+        val base10 = listOf(4f, 3f, 1f, 0f, -1f, 0f, 1f, 2f, 3f, 2f)
+        for (count in listOf(10, 15, 25, 31)) {
+            val resampled = io.github.zennmn.fluentplayer.core.dsp.resampleEqBands(base10, count)
+            assertEquals(count, resampled.size)
+            assertTrue(resampled.all { it.isFinite() && it in -12f..12f })
+        }
+
+        val frames = 2048
+        val srcL = FloatArray(frames) { sin(2.0 * PI * 440.0 * it / 48_000.0).toFloat() * 0.45f }
+        val srcR = FloatArray(frames) { sin(2.0 * PI * 660.0 * it / 48_000.0).toFloat() * 0.45f }
+        val outL = srcL.copyOf()
+        val outR = srcR.copyOf()
+
+        val dsp = ViperPcmProcessor().apply {
+            configure(48_000, 2)
+            updateConfig(
+                ViperDspConfig(
+                    masterEnabled = true,
+                    eqEnabled = true,
+                    eqBandCount = io.github.zennmn.fluentplayer.core.dsp.ViperEqBandCount.BANDS_31,
+                    eqBandsDb = io.github.zennmn.fluentplayer.core.dsp.resampleEqBands(base10, 31),
+                    bassEnabled = true,
+                    bassMode = io.github.zennmn.fluentplayer.core.dsp.ViperBassMode.MONO_BASS,
+                    bassFreqHz = 80,
+                    bassGainDb = 5f,
+                    vseEnabled = true,
+                    vseStrength = 0.45f,
+                    stereoImagerEnabled = true,
+                    stereoLowWidth = 0.25f,
+                    stereoMidWidth = 0.55f,
+                    stereoHighWidth = 0.80f,
+                    tubeEnabled = true,
+                    tubeWarmth = 0.4f,
+                    analogXEnabled = true,
+                    analogXMode = io.github.zennmn.fluentplayer.core.dsp.ViperAnalogXMode.MODERATE,
+                    fetCompEnabled = true,
+                    fetThresholdDb = -14f,
+                    fetRatio = 4f,
+                    agcEnabled = true,
+                    lufsTargetDb = -14f,
+                    limiterEnabled = true,
+                ),
+            )
+        }
+        dsp.processStereoBlock(outL, outR, frames)
+        var maxDelta = 0f
+        for (i in 0 until frames) {
+            assertTrue("Non-finite L sample at $i", outL[i].isFinite())
+            assertTrue("Non-finite R sample at $i", outR[i].isFinite())
+            assertTrue("Sample L out of range at $i: ${outL[i]}", abs(outL[i]) <= 1.0001f)
+            assertTrue("Sample R out of range at $i: ${outR[i]}", abs(outR[i]) <= 1.0001f)
+            val d = abs(outL[i] - srcL[i])
+            if (d > maxDelta) maxDelta = d
+        }
+        assertTrue("Expected ViPERDSP v2 to alter audio signal, maxDelta=$maxDelta", maxDelta > 0.05f)
     }
 }

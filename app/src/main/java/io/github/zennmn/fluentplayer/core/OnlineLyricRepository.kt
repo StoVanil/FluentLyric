@@ -243,7 +243,10 @@ class OnlineLyricRepository(
         }
     }
 
-    suspend fun autoMatchBest(metadata: AudioMetadata): CachedOnlineLyric? = withContext(Dispatchers.IO) {
+    suspend fun autoMatchBest(
+        metadata: AudioMetadata,
+        saveToCache: Boolean = true,
+    ): CachedOnlineLyric? = withContext(Dispatchers.IO) {
         val title = metadata.title.trim()
         if (title.isEmpty()) return@withContext null
         val artist = metadata.artist.trim()
@@ -267,7 +270,7 @@ class OnlineLyricRepository(
                     for (cand in bestList) {
                         val fetched = runCatchingCancellable { fetchAmllLyrics(cand) }.getOrNull()
                         if (fetched != null) {
-                            saveCache(metadata, fetched)
+                            if (saveToCache) saveCache(metadata, fetched)
                             return@withContext fetched
                         }
                     }
@@ -280,7 +283,7 @@ class OnlineLyricRepository(
                     for (cand in bestList) {
                         val fetched = runCatchingCancellable { fetchNeteaseLyrics(cand) }.getOrNull() ?: continue
                         if (fetched.sourceLabel.contains("YRC")) {
-                            saveCache(metadata, fetched)
+                            if (saveToCache) saveCache(metadata, fetched)
                             return@withContext fetched
                         }
                         if (fallbackLineLyric == null) fallbackLineLyric = fetched
@@ -293,7 +296,7 @@ class OnlineLyricRepository(
                     for (cand in bestList) {
                         val fetched = runCatchingCancellable { fetchQqLyrics(cand) }.getOrNull() ?: continue
                         if (fetched.isQrc) {
-                            saveCache(metadata, fetched)
+                            if (saveToCache) saveCache(metadata, fetched)
                             return@withContext fetched
                         }
                         if (fallbackLineLyric == null) fallbackLineLyric = fetched
@@ -316,7 +319,7 @@ class OnlineLyricRepository(
             }
         }
 
-        if (fallbackLineLyric != null) {
+        if (fallbackLineLyric != null && saveToCache) {
             saveCache(metadata, fallbackLineLyric)
         }
         fallbackLineLyric

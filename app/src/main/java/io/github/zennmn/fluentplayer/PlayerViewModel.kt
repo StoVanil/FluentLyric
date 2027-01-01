@@ -197,6 +197,8 @@ data class PlayerUiState(
     val blurPipeline: BlurPipeline = BlurPipeline.RENDER_EFFECT,
     val audioOutputPipeline: AudioOutputPipeline = AudioOutputPipeline.AUDIO_TRACK,
     val aaudioExclusiveMode: Boolean = false,
+    val usbAudioExclusiveMode: Boolean = false,
+    val usbAudioDeviceName: String? = null,
     val gaplessEnabled: Boolean = false,
     val crossfadeDurationMs: Int = 0,
     val activeAudioPipelineStatus: String = "AudioTrack · 标准输出",
@@ -211,6 +213,9 @@ data class PlayerUiState(
     val rememberPlaybackProgress: Boolean = true,
     val coverDoubleTapFavorite: Boolean = false,
     val preloadMode: PreloadMode = PreloadMode.BALANCED,
+    val preloadOnCellular: Boolean = false,
+    val cacheLyricsOnPlay: Boolean = true,
+    val audioCacheLimitMb: Int = 512,
     val viperConfig: ViperDspConfig = ViperDspConfig(),
     val songListDoubleColumn: Boolean = false,
     val playlistDoubleColumn: Boolean = true,
@@ -274,6 +279,15 @@ data class PlayerUiState(
     val ncmArtistSearchResults: List<NcmArtist> = emptyList(),
     val ncmPlaylistSearchResults: List<NcmPlaylist> = emptyList(),
     val ncmIsSearching: Boolean = false,
+    val activeSearchSourceId: String = "netease",
+    val scriptSearchResults: List<SourceTrack> = emptyList(),
+    val isSearchingScript: Boolean = false,
+    val scriptSearchError: String? = null,
+    val isRecognizingSong: Boolean = false,
+    val songRecognitionAmplitude: Float = 0f,
+    val songRecognitionStatus: String = "",
+    val songRecognitionResult: io.github.zennmn.fluentplayer.core.ncm.SongRecognitionResult? = null,
+    val songRecognitionMatches: List<NcmSong> = emptyList(),
     val ncmSelectedArtist: NcmArtistDetail? = null,
     val ncmSelectedAlbum: NcmAlbumDetail? = null,
     val ncmSelectedUser: NcmUserDetail? = null,
@@ -444,6 +458,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             coverDoubleTapFavorite = prefs.getBoolean("cover_double_tap_favorite", false),
             replacePinnedFavoritesWithAccount = prefs.getBoolean("replace_pinned_favorites_with_account", false),
             preloadMode = PreloadMode.fromId(prefs.getString("preload_mode", PreloadMode.BALANCED.id)),
+            preloadOnCellular = prefs.getBoolean("preload_on_cellular", false),
+            cacheLyricsOnPlay = prefs.getBoolean("cache_lyrics_on_play", true),
+            audioCacheLimitMb = prefs.getInt("audio_cache_limit_mb", 512),
+            usbAudioExclusiveMode = prefs.getBoolean("usb_audio_exclusive_mode", false),
             viperConfig = viperDspStore.load(),
             lyricFontSizeOffsetSp = prefs.getFloat("lyric_font_size_offset_sp", 0f).coerceIn(-6f, 12f),
             lyricLineSpacingOffsetDp = prefs.getFloat("lyric_line_spacing_offset_dp", 0f).coerceIn(-8f, 16f),
@@ -528,8 +546,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         PlaybackSessionHost.setInitialAudioPipeline(
             AudioOutputPipeline.fromId(prefs.getString("audio_output_pipeline", AudioOutputPipeline.AUDIO_TRACK.id)),
             prefs.getBoolean("aaudio_exclusive_mode", false),
+            prefs.getBoolean("usb_audio_exclusive_mode", false),
         )
-        PlaybackSessionHost.getOrCreatePlayer(application)
+        PlaybackSessionHost.onUsbAudioDeviceChanged = { name ->
+            _uiState.update { it.copy(usbAudioDeviceName = name) }
+        }
+        val createdPlayer = PlaybackSessionHost.getOrCreatePlayer(application)
+        if (prefs.getBoolean("usb_audio_exclusive_mode", false)) {
+            PlaybackSessionHost.setUsbAudioExclusiveMode(application, true)
+        }
+        createdPlayer
     }
         private set
 
@@ -917,6 +943,41 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         scheduleQueuePreload(delayMs = 300L)
     }
 
+    fun setPreloadOnCellular(enabled: Boolean) {
+        prefs.edit().putBoolean("preload_on_cellular", enabled).apply()
+        _uiState.update { it.copy(preloadOnCellular = enabled) }
+        showToast(if (enabled) "已开启移动流量预加载" else "已关闭移动流量预加载")
+        scheduleQueuePreload(delayMs = 300L)
+    }
+
+    fun setCacheLyricsOnPlay(enabled: Boolean) {
+        prefs.edit().putBoolean("cache_lyrics_on_play", enabled).apply()
+        _uiState.update { it.copy(cacheLyricsOnPlay = enabled) }
+        showToast(if (enabled) "已开启播放时缓存歌词" else "已关闭播放时缓存歌词")
+    }
+
+    fun setAudioCacheLimitMb(limitMb: Int) {
+        val safeMb = if (limitMb <= 0) 0 else limitMb.coerceIn(64, 8192)
+        prefs.edit().putInt("audio_cache_limit_mb", safeMb).apply()
+        _uiState.update { it.copy(audioCacheLimitMb = safeMb) }
+        val appCtx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            if (safeMb > 0) {
+                PreloadManager.pruneCacheToLimit(appCtx, safeMb.toLong() * 1024L * 1024L)
+            }
+            refreshStorageUsage()
+        }
+        val label = if (safeMb <= 0) "不限制" else if (safeMb >= 1024) "${safeMb / 1024} GB" else "$safeMb MB"
+        showToast("音频缓存上限已设为：$label")
+    }
+
+    fun setUsbAudioExclusiveMode(enabled: Boolean) {
+        prefs.edit().putBoolean("usb_audio_exclusive_mode", enabled).apply()
+        _uiState.update { it.copy(usbAudioExclusiveMode = enabled) }
+        PlaybackSessionHost.setUsbAudioExclusiveMode(getApplication<Application>(), enabled)
+        showToast(if (enabled) "已开启 USB 独占输出（插入 USB DAC 自动直通）" else "已关闭 USB 独占输出")
+    }
+
     fun setCoverDoubleTapFavorite(enabled: Boolean) {
         prefs.edit().putBoolean("cover_double_tap_favorite", enabled).apply()
         _uiState.update { it.copy(coverDoubleTapFavorite = enabled) }
@@ -939,9 +1000,14 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val appCtx = getApplication<Application>()
         val quality = st.ncmAudioQuality
         val scopeTag = currentAccountScopeTag()
+        val onWifi = PreloadManager.isOnUnmeteredWifi(appCtx)
+        val allowNetwork = onWifi || st.preloadOnCellular
         val canPrebufferAudio = policy.audioPrebufferCount > 0 &&
-            (!policy.audioWifiOnly || PreloadManager.isOnUnmeteredWifi(appCtx))
+            (onWifi || st.preloadOnCellular || !policy.audioWifiOnly)
         val prebufferBudget = policy.audioPrebufferCount
+        val maxCacheBytes = if (st.audioCacheLimitMb <= 0) 0L else st.audioCacheLimitMb.toLong() * 1024L * 1024L
+
+        if (!allowNetwork) return
 
         prefetchJob?.cancel()
         prefetchJob = PlaybackSessionHost.serviceScope.launch(Dispatchers.IO) {
@@ -956,10 +1022,41 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         ArtworkImageLoader.load(appCtx, artUrl, lowRes = false)
                     }
                 }
-                // 2. Preload online lyrics into disk cache (if not already cached)
-                if (st.autoFetchOnlineLyrics && tr.metadata.title.isNotBlank() && lyricRepo.readCache(tr.metadata) == null) {
-                    runCatchingCancellable {
-                        lyricRepo.autoMatchBest(tr.metadata)
+                // 2. Preload online lyrics into disk cache (covers both NCM songs and local tracks)
+                val targetMeta = tr.metadata.copy(
+                    title = tr.displayTitle,
+                    artist = tr.displayArtist,
+                    durationMs = tr.metadata.durationMs,
+                )
+                if (!st.incognitoMode && targetMeta.title.isNotBlank() && lyricRepo.readCache(targetMeta) == null) {
+                    val sidForLyric = tr.ncmSongId
+                    var cachedEntry: CachedOnlineLyric? = null
+                    if (sidForLyric != null) {
+                        val bundle = runCatchingCancellable { ncmClient.getLyricNew(sidForLyric) }.getOrNull()
+                        if (bundle != null && bundle.yrcText.isNotBlank()) {
+                            cachedEntry = CachedOnlineLyric(
+                                sourceLabel = "网易云 YRC 逐字",
+                                primaryText = bundle.yrcText,
+                                translationText = bundle.translationText,
+                                romanizationText = bundle.romanizationText,
+                            )
+                        } else if (bundle != null && bundle.lrcText.isNotBlank()) {
+                            cachedEntry = CachedOnlineLyric(
+                                sourceLabel = "网易云 LRC",
+                                primaryText = bundle.lrcText,
+                                translationText = bundle.translationText,
+                                romanizationText = bundle.romanizationText,
+                            )
+                        }
+                    }
+                    if (cachedEntry != null) {
+                        lyricRepo.saveCache(targetMeta, cachedEntry)
+                        _uiState.update { it.copy(onlineLyricCacheCount = lyricRepo.cacheCount()) }
+                    } else if (st.autoFetchOnlineLyrics) {
+                        val matched = runCatchingCancellable { lyricRepo.autoMatchBest(targetMeta, saveToCache = true) }.getOrNull()
+                        if (matched != null) {
+                            _uiState.update { it.copy(onlineLyricCacheCount = lyricRepo.cacheCount()) }
+                        }
                     }
                 }
                 // 3. Preload NCM audio URL & optional audio file prebuffer
@@ -981,7 +1078,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                                     songId = sid,
                                     quality = quality,
                                     audioUrl = resolvedUrl,
-                                    maxTotalCacheBytes = policy.maxCacheBytes,
+                                    maxTotalCacheBytes = maxCacheBytes,
                                 )
                             }.getOrNull()
                             if (saved != null) prebufferedCount++
@@ -2761,6 +2858,96 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(listeningStats = listeningStatsStore.loadSnapshot()) }
         }
 
+        if (track.uriString.startsWith("plugin://")) {
+            val rest = track.uriString.removePrefix("plugin://")
+            val sourceId = rest.substringBefore("/")
+            val remoteId = rest.substringAfter("/", "")
+            val source = sourceRegistry.getSource(sourceId)
+            if (source == null) {
+                showToast("插件音源不可用或未启用")
+                _uiState.update { it.copy(isPlaying = false, isBuffering = false) }
+                return
+            }
+            val srcTrack = SourceTrack(
+                sourceId = sourceId,
+                remoteId = remoteId,
+                title = track.displayTitle,
+                artist = track.displayArtist,
+                album = track.metadata.album,
+                artworkUrl = track.artworkUrl.orEmpty(),
+                durationMs = track.metadata.durationMs,
+            )
+            _uiState.update {
+                it.copy(
+                    positionMs = 0L,
+                    durationMs = track.metadata.durationMs,
+                    isPlaying = autoPlay,
+                    isBuffering = autoPlay,
+                    lyricSourceLabel = "正在通过 ${source.displayName} 解析...",
+                )
+            }
+            ncmStreamJob = PlaybackSessionHost.serviceScope.launch {
+                val res = source.resolvePlaybackUrl(srcTrack, _uiState.value.ncmAudioQuality.level)
+                if (loadedTrackId != track.id) return@launch
+                val stream = res.getOrNull()
+                if (stream == null || stream.url.isBlank()) {
+                    val msg = res.exceptionOrNull()?.message ?: "插件未返回有效播放地址"
+                    _uiState.update { it.copy(isPlaying = false, isBuffering = false, lyricSourceLabel = msg) }
+                    showToast("插件播放失败：$msg")
+                    return@launch
+                }
+                val itemMeta = MediaMetadata.Builder()
+                    .setTitle(track.displayTitle)
+                    .setArtist(track.displayArtist)
+                    .setAlbumTitle(track.metadata.album.ifBlank { null })
+                    .setDisplayTitle(track.displayTitle)
+                    .setSubtitle(track.displayArtist)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+                    .build()
+                val mediaItem = MediaItem.Builder()
+                    .setUri(stream.url)
+                    .setMediaId(track.id)
+                    .setMediaMetadata(itemMeta)
+                    .build()
+                withContext(Dispatchers.Main) {
+                    if (loadedTrackId != track.id) return@withContext
+                    player.setMediaItem(mediaItem)
+                    player.prepare()
+                    player.setPlaybackSpeed(_uiState.value.playbackSpeed)
+                    player.playWhenReady = autoPlay
+                    if (autoPlay) player.play()
+                }
+                _uiState.update { it.copy(isBuffering = false, lyricSourceLabel = "插件：${source.displayName}") }
+                syncHostSnapshot()
+                // Fetch artwork & lyrics via plugin (fallback to online lyrics)
+                lyricJob = viewModelScope.launch {
+                    val url = track.artworkUrl
+                    if (!url.isNullOrBlank()) {
+                        val bmp = withContext(Dispatchers.IO) { fetchArtworkBitmap(url) }
+                        if (bmp != null && loadedTrackId == track.id) {
+                            val seed = runCatching { extractSeedColor(bmp) }.getOrNull()
+                            _uiState.update { old -> old.copy(artworkBitmap = bmp, artworkSeedColor = seed) }
+                        }
+                    }
+                    val lyricRes = runCatching { source.fetchLyrics(srcTrack) }.getOrNull()?.getOrNull()
+                    if (loadedTrackId != track.id) return@launch
+                    if (lyricRes != null && lyricRes.primaryLrc.isNotBlank()) {
+                        applyRawLyric(
+                            RawLyricSourceData(
+                                sourcePrefix = lyricRes.sourceLabel.ifBlank { source.displayName },
+                                primaryText = lyricRes.primaryLrc,
+                                translationText = lyricRes.translationLrc,
+                                fallbackDurationMs = track.metadata.durationMs,
+                            ),
+                        )
+                    } else {
+                        refreshTrackMetadataAndLyrics(track)
+                    }
+                }
+            }
+            return
+        }
+
         if (track.ncmSongId != null) {
             val localOfflineFile = downloadStore.findLocalFile(track.ncmSongId)
             if (localOfflineFile != null) {
@@ -3091,12 +3278,35 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             )
             val query = "${track.displayTitle} ${track.displayArtist}".trim()
 
+            // Read preloaded / cached lyrics first for instant display on NCM tracks
+            if (!_uiState.value.incognitoMode && targetMeta.title.isNotBlank()) {
+                val preloaded = withContext(Dispatchers.IO) { lyricRepo.readCache(targetMeta) }
+                if (preloaded != null && loadedTrackId == track.id) {
+                    applyCachedOnlineLyric(preloaded, targetMeta.durationMs, expectedTrackId = track.id)
+                    return@launch
+                }
+            }
+
             for (src in priority) {
                 if (loadedTrackId != track.id) return@launch
                 if (src == OnlineLyricSource.NETEASE) {
                     val bundle = runCatchingCancellable { ncmClient.getLyricNew(songId) }.getOrNull()
                     if (loadedTrackId != track.id) return@launch
                     if (bundle != null && bundle.yrcText.isNotBlank()) {
+                        if (_uiState.value.cacheLyricsOnPlay && !_uiState.value.incognitoMode) {
+                            withContext(Dispatchers.IO) {
+                                lyricRepo.saveCache(
+                                    targetMeta,
+                                    CachedOnlineLyric(
+                                        sourceLabel = "网易云 YRC 逐字",
+                                        primaryText = bundle.yrcText,
+                                        translationText = bundle.translationText,
+                                        romanizationText = bundle.romanizationText,
+                                    ),
+                                )
+                            }
+                            _uiState.update { it.copy(onlineLyricCacheCount = lyricRepo.cacheCount()) }
+                        }
                         val parsed = withContext(Dispatchers.Default) {
                             NcmYrcParser.parseToLyricSong(
                                 yrcText = bundle.yrcText,
@@ -3129,6 +3339,20 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     }
                     if (bundle != null && bundle.lrcText.isNotBlank()) {
+                        if (_uiState.value.cacheLyricsOnPlay && !_uiState.value.incognitoMode) {
+                            withContext(Dispatchers.IO) {
+                                lyricRepo.saveCache(
+                                    targetMeta,
+                                    CachedOnlineLyric(
+                                        sourceLabel = "网易云 LRC",
+                                        primaryText = bundle.lrcText,
+                                        translationText = bundle.translationText,
+                                        romanizationText = bundle.romanizationText,
+                                    ),
+                                )
+                            }
+                            _uiState.update { it.copy(onlineLyricCacheCount = lyricRepo.cacheCount()) }
+                        }
                         applyRawLyric(
                             RawLyricSourceData(
                                 sourcePrefix = "网易云 LRC",
@@ -3149,6 +3373,10 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         val cached = runCatchingCancellable { lyricRepo.fetchCandidateLyrics(best) }.getOrNull()
                         if (loadedTrackId != track.id) return@launch
                         if (cached != null && cached.primaryText.isNotBlank()) {
+                            if (_uiState.value.cacheLyricsOnPlay && !_uiState.value.incognitoMode) {
+                                withContext(Dispatchers.IO) { lyricRepo.saveCache(targetMeta, cached) }
+                                _uiState.update { it.copy(onlineLyricCacheCount = lyricRepo.cacheCount()) }
+                            }
                             applyRawLyric(
                                 RawLyricSourceData(
                                     sourcePrefix = cached.sourceLabel.ifBlank { src.label },
@@ -4821,9 +5049,202 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     fun removeScriptSource(id: String) {
         val next = _uiState.value.scriptSources.filterNot { it.id == id }.mapIndexed { i, r -> r.copy(priority = i) }
         scriptSourceStore.saveAll(next)
-        _uiState.update { it.copy(scriptSources = next) }
+        _uiState.update {
+            it.copy(
+                scriptSources = next,
+                activeSearchSourceId = if (it.activeSearchSourceId == id) "netease" else it.activeSearchSourceId,
+            )
+        }
         rebuildSourceRegistry()
         showToast("已移除脚本音源")
+    }
+
+    fun updateScriptSourceSettings(id: String, values: Map<String, String>) {
+        val next = _uiState.value.scriptSources.map {
+            if (it.id == id) it.copy(settingsValues = values) else it
+        }
+        scriptSourceStore.saveAll(next)
+        _uiState.update { it.copy(scriptSources = next) }
+        rebuildSourceRegistry()
+        showToast("已保存插件设置")
+    }
+
+    fun setActiveSearchSource(sourceId: String, currentQuery: String) {
+        _uiState.update { it.copy(activeSearchSourceId = sourceId, scriptSearchError = null) }
+        if (currentQuery.isNotBlank()) {
+            if (sourceId == "netease") {
+                searchNcm(currentQuery, _uiState.value.ncmSearchType)
+            } else {
+                searchScriptSource(sourceId, currentQuery)
+            }
+        }
+    }
+
+    fun searchScriptSource(sourceId: String, query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        val source = sourceRegistry.getSource(sourceId)
+        if (source == null) {
+            _uiState.update { it.copy(scriptSearchError = "插件未启用或不可用") }
+            return
+        }
+        searchJob?.cancel()
+        _uiState.update { it.copy(isSearchingScript = true, scriptSearchError = null) }
+        searchJob = viewModelScope.launch {
+            val res = source.searchTracks(clean, limit = 25)
+            res.onSuccess { list ->
+                _uiState.update {
+                    it.copy(
+                        isSearchingScript = false,
+                        scriptSearchResults = list,
+                        scriptSearchError = if (list.isEmpty()) "未搜索到相关歌曲" else null,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSearchingScript = false,
+                        scriptSearchResults = emptyList(),
+                        scriptSearchError = "插件搜索失败：${err.message ?: "未知错误"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun playScriptSourceTrack(sourceTrack: SourceTrack) {
+        val item = TrackItem(
+            id = "plugin:${sourceTrack.sourceId}:${sourceTrack.remoteId}",
+            uriString = "plugin://${sourceTrack.sourceId}/${sourceTrack.remoteId}",
+            metadata = AudioMetadata(
+                title = sourceTrack.title,
+                artist = sourceTrack.artist,
+                album = sourceTrack.album,
+                durationMs = sourceTrack.durationMs,
+            ),
+            artworkUrl = sourceTrack.artworkUrl.ifBlank { null },
+        )
+        _uiState.update { st ->
+            val nextQueue = st.queue.addTracks(listOf(item), selectFirstAdded = true)
+            st.copy(queue = nextQueue, ncmFmModeActive = false)
+        }
+        playCurrentTrack(autoPlay = true, switchDirection = TrackSwitchDirection.NONE)
+    }
+
+    fun testScriptSource(id: String) {
+        val source = sourceRegistry.getSource(id)
+        if (source == null) {
+            showToast("插件未启用")
+            return
+        }
+        viewModelScope.launch {
+            showToast("正在测试插件「${source.displayName}」…")
+            val res = source.searchTracks("晴天", limit = 3)
+            res.onSuccess { list ->
+                showToast("插件正常：搜索到 ${list.size} 首结果")
+            }.onFailure { err ->
+                showToast("插件测试失败：${err.message ?: "执行异常"}")
+            }
+        }
+    }
+
+    private var songRecognitionJob: Job? = null
+
+    fun startSongRecognition() {
+        songRecognitionJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isRecognizingSong = true,
+                songRecognitionAmplitude = 0f,
+                songRecognitionStatus = "正在聆听周围音乐（约 5 秒）…",
+                songRecognitionResult = null,
+                songRecognitionMatches = emptyList(),
+            )
+        }
+        songRecognitionJob = viewModelScope.launch {
+            val pcmRes = io.github.zennmn.fluentplayer.core.ncm.SongRecognitionEngine.recordMicPcm16(
+                durationMs = 5_000L,
+                onAmplitude = { amp ->
+                    _uiState.update { it.copy(songRecognitionAmplitude = amp) }
+                },
+            )
+            val pcm = pcmRes.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        isRecognizingSong = false,
+                        songRecognitionAmplitude = 0f,
+                        songRecognitionStatus = err.message ?: "录音失败，请检查麦克风权限",
+                    )
+                }
+                return@launch
+            }
+            _uiState.update { it.copy(songRecognitionStatus = "正在生成声纹并匹配曲库…") }
+            val matchRes = io.github.zennmn.fluentplayer.core.ncm.SongRecognitionEngine.recognizeFromPcm16(pcm)
+            val recognized = matchRes.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        isRecognizingSong = false,
+                        songRecognitionStatus = err.message ?: "识曲请求失败，可使用歌词片段搜歌",
+                    )
+                }
+                return@launch
+            }
+            if (recognized == null) {
+                _uiState.update {
+                    it.copy(
+                        isRecognizingSong = false,
+                        songRecognitionStatus = "暂未识别出曲目，请靠近音源重试或输入歌词片段",
+                    )
+                }
+                return@launch
+            }
+            val query = "${recognized.title} ${recognized.artist}".trim()
+            val ncmHits = runCatchingCancellable { ncmClient.cloudSearch(query, limit = 8) }.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    isRecognizingSong = false,
+                    songRecognitionStatus = "识别成功：${recognized.title}",
+                    songRecognitionResult = recognized,
+                    songRecognitionMatches = ncmHits,
+                )
+            }
+        }
+    }
+
+    fun cancelSongRecognition() {
+        songRecognitionJob?.cancel()
+        songRecognitionJob = null
+        _uiState.update {
+            it.copy(
+                isRecognizingSong = false,
+                songRecognitionAmplitude = 0f,
+                songRecognitionStatus = "",
+            )
+        }
+    }
+
+    fun recognizeByLyricSnippet(snippet: String) {
+        val clean = snippet.trim()
+        if (clean.isEmpty()) return
+        songRecognitionJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isRecognizingSong = true,
+                songRecognitionStatus = "正在按歌词片段匹配网易云曲库…",
+                songRecognitionResult = null,
+                songRecognitionMatches = emptyList(),
+            )
+        }
+        songRecognitionJob = viewModelScope.launch {
+            val hits = runCatchingCancellable { ncmClient.cloudSearch(clean, limit = 12) }.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    isRecognizingSong = false,
+                    songRecognitionStatus = if (hits.isNotEmpty()) "匹配到 ${hits.size} 首相关歌曲" else "未找到相关歌曲，请换一句歌词试试",
+                    songRecognitionMatches = hits,
+                )
+            }
+        }
     }
 
     fun scanDeviceLocalLibrary() {
@@ -5139,7 +5560,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     }
                     if (_uiState.value.autoFetchOnlineLyrics) {
-                        val matched = lyricRepo.autoMatchBest(meta)
+                        val matched = lyricRepo.autoMatchBest(meta, saveToCache = _uiState.value.cacheLyricsOnPlay)
                         if (loadedTrackId != track.id) return@launch
                         if (matched != null) {
                             _uiState.update { it.copy(onlineLyricCacheCount = lyricRepo.cacheCount()) }

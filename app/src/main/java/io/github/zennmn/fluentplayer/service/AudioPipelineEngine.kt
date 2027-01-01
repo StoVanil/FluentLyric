@@ -1,6 +1,12 @@
 package io.github.zennmn.fluentplayer.service
 
+import android.content.Context
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.AuxEffectInfo
@@ -546,6 +552,71 @@ class NativePcmAudioSink(
         nativeHandle = 0L
         if (h != 0L) {
             runCatching { FluentNativeAudioBridge.nativeRelease(h) }
+        }
+    }
+}
+
+/**
+ * Monitors external USB DAC / USB headset audio output devices for USB Exclusive Mode routing.
+ */
+object UsbAudioDeviceMonitor {
+    private var registeredManager: AudioManager? = null
+    private var activeCallback: AudioDeviceCallback? = null
+
+    fun isUsbOutputDevice(device: AudioDeviceInfo): Boolean {
+        if (!device.isSink) return false
+        return when (device.type) {
+            AudioDeviceInfo.TYPE_USB_DEVICE,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_ACCESSORY,
+            -> true
+            else -> false
+        }
+    }
+
+    fun findConnectedUsbOutput(context: Context): AudioDeviceInfo? = runCatching {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching null
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull(::isUsbOutputDevice)
+    }.getOrNull()
+
+    fun deviceDisplayName(device: AudioDeviceInfo?): String? {
+        if (device == null) return null
+        val product = device.productName?.toString()?.trim().orEmpty()
+        if (product.isNotEmpty()) return product
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !device.address.isNullOrBlank()) {
+            "USB 音频设备 (${device.address})"
+        } else {
+            "USB DAC / 耳机"
+        }
+    }
+
+    fun startMonitoring(context: Context, onChanged: (AudioDeviceInfo?) -> Unit) {
+        stopMonitoring()
+        val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val callback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                onChanged(findConnectedUsbOutput(context))
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                onChanged(findConnectedUsbOutput(context))
+            }
+        }
+        runCatching {
+            am.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper()))
+            registeredManager = am
+            activeCallback = callback
+        }
+        onChanged(findConnectedUsbOutput(context))
+    }
+
+    fun stopMonitoring() {
+        val am = registeredManager
+        val cb = activeCallback
+        registeredManager = null
+        activeCallback = null
+        if (am != null && cb != null) {
+            runCatching { am.unregisterAudioDeviceCallback(cb) }
         }
     }
 }

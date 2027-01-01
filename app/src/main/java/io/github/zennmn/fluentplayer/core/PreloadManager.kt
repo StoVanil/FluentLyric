@@ -148,7 +148,7 @@ object PreloadManager {
         audioUrl: String,
         maxTotalCacheBytes: Long,
     ): File? = withContext(Dispatchers.IO) {
-        if (audioUrl.isBlank() || maxTotalCacheBytes <= 0L) return@withContext null
+        if (audioUrl.isBlank()) return@withContext null
         getPrebufferedFile(context, songId, quality)?.let { return@withContext it }
 
         val dir = prebufferDir(context)
@@ -196,7 +196,9 @@ object PreloadManager {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
             }
-            pruneIfNeeded(dir, maxTotalCacheBytes)
+            if (maxTotalCacheBytes > 0L) {
+                pruneIfNeeded(dir, maxTotalCacheBytes)
+            }
             target
         } catch (_: Exception) {
             runCatching { tmp.delete() }
@@ -216,6 +218,16 @@ object PreloadManager {
 
     fun clearPrebufferCache(context: Context) {
         runCatching { File(context.cacheDir, DIR_NAME).deleteRecursively() }
+    }
+
+    /**
+     * Prunes prebuffered audio files to stay within [maxBytes] (no-op when <= 0L meaning unlimited).
+     */
+    fun pruneCacheToLimit(context: Context, maxBytes: Long) {
+        if (maxBytes <= 0L) return
+        val dir = File(context.cacheDir, DIR_NAME)
+        if (!dir.exists()) return
+        pruneIfNeeded(dir, maxBytes)
     }
 
     private fun pruneIfNeeded(dir: File, maxBytes: Long) {

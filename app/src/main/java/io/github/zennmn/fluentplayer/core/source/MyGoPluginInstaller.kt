@@ -36,7 +36,9 @@ object MyGoPluginInstaller {
             val rawJs = httpGetText(entryUrl)
                 ?: throw IllegalStateException("无法下载插件入口文件 ${manifest.main}")
             val transformed = MyGoPluginParser.transformEsmToSandboxCjs(rawJs)
-            val mergedDomains = (manifest.networkDomains + ScriptSourceSecurity.extractDeclaredDomains(rawJs)).distinct()
+            val mergedDomains = (manifest.networkDomains + ScriptSourceSecurity.extractDeclaredDomains(rawJs))
+                .distinct()
+                .ifEmpty { listOf("*") }
             ScriptSourceRecord(
                 id = "mygo_${manifest.id}",
                 name = manifest.name,
