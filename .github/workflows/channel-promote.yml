@@ -31,7 +31,7 @@ jobs:
 
       - name: Run promotion script self-tests
         shell: bash
-        run: python3 -m unittest .github/scripts/test_promote_channel.py -v
+        run: python3 .github/scripts/test_promote_channel.py -v
 
       - name: Evaluate promotion rules
         id: eval

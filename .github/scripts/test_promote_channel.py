@@ -1,5 +1,6 @@
 import importlib.util
 import pathlib
+import sys
 import unittest
 from datetime import datetime, timezone
 
@@ -7,6 +8,7 @@ MODULE_PATH = pathlib.Path(__file__).with_name("promote_channel.py")
 SPEC = importlib.util.spec_from_file_location("promote_channel", MODULE_PATH)
 PROMOTE = importlib.util.module_from_spec(SPEC)
 assert SPEC and SPEC.loader
+sys.modules[SPEC.name] = PROMOTE
 SPEC.loader.exec_module(PROMOTE)
 
 
