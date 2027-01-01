@@ -146,6 +146,11 @@ jobs:
 
           {
             echo "RELEASE_TAG=${RELEASE_TAG}"
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]] || git ls-remote --exit-code --tags origin "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+              echo "TARGET_COMMITISH="
+            else
+              echo "TARGET_COMMITISH=${RESOLVED_SHA}"
+            fi
             echo "RESOLVED_SHA=${RESOLVED_SHA}"
             echo "APP_VERSION_NAME=${APP_VERSION_NAME}"
             echo "APP_VERSION_CODE=${APP_VERSION_CODE}"
@@ -262,7 +267,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          target_commitish: ${{ env.RESOLVED_SHA }}
+          target_commitish: ${{ env.TARGET_COMMITISH }}
           name: FluentLyric ${{ env.RELEASE_TAG }} (${{ env.RELEASE_CHANNEL_LABEL }})
           prerelease: ${{ env.IS_PRERELEASE == 'true' }}
           make_latest: ${{ env.MAKE_LATEST }}
