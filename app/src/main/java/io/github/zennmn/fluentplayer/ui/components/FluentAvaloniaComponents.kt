@@ -11,6 +11,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -69,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -191,20 +193,23 @@ data class LiveHeroLyric(
     val playbackSpeed: Float = 1f,
 )
 
+const val HERO_TOKEN_LEAD_MS = 75.0
+
 /**
  * Computes discrete per-char / per-word hero float & brightness motion from live VSync media time.
- * Uses snappy cubic ease-out so tokens lift immediately on the beat with subtle height (`-1.6.dp`).
+ * Keeps the full graceful smoothstep curve and applies lead-time compensation (`leadMs`) so the
+ * visual rise aligns perceptually with the vocal onset without shortening the animation.
  * Returns `(liftDp, alpha)` where `liftDp <= 0` floats upward smoothly.
  */
 fun computeHeroTokenMotion(
     mediaMs: Double,
     tokenBeginMs: Long,
     tokenEndMs: Long,
+    leadMs: Double = HERO_TOKEN_LEAD_MS,
 ): Pair<Float, Float> {
-    val riseMs = (tokenEndMs - tokenBeginMs).toDouble().coerceIn(75.0, 160.0)
-    val p = ((mediaMs - tokenBeginMs) / riseMs).toFloat().coerceIn(0f, 1f)
-    val inv = 1f - p
-    val ease = 1f - inv * inv * inv
+    val riseMs = (tokenEndMs - tokenBeginMs).toDouble().coerceIn(150.0, 260.0)
+    val p = ((mediaMs + leadMs - tokenBeginMs) / riseMs).toFloat().coerceIn(0f, 1f)
+    val ease = p * p * (3f - 2f * p)
     val liftDp = -1.6f * ease
     val alpha = 0.54f + 0.46f * ease
     return liftDp to alpha
@@ -212,7 +217,7 @@ fun computeHeroTokenMotion(
 
 /**
  * Staggered conveyor timing for 5 visible slots (`-2..+2`) plus exit/enter slots (`-3/+3`).
- * Every leading pill departs `35ms` earlier than the one behind it so adjacent pills
+ * Every leading pill departs `28ms` earlier than the one behind it so adjacent pills
  * mathematically never collide or overtake each other.
  */
 fun computeHeroConveyorStaggerMs(
@@ -222,21 +227,21 @@ fun computeHeroConveyorStaggerMs(
 ): Long = if (forward) {
     when {
         fromSlot == -2 && toSlot == -3 -> 0L
-        fromSlot == -1 && toSlot == -2 -> 35L
-        fromSlot == 0 && toSlot == -1 -> 70L
-        fromSlot == 1 && toSlot == 0 -> 105L
-        fromSlot == 2 && toSlot == 1 -> 140L
-        fromSlot == 3 && toSlot == 2 -> 175L
+        fromSlot == -1 && toSlot == -2 -> 28L
+        fromSlot == 0 && toSlot == -1 -> 56L
+        fromSlot == 1 && toSlot == 0 -> 84L
+        fromSlot == 2 && toSlot == 1 -> 112L
+        fromSlot == 3 && toSlot == 2 -> 140L
         else -> 0L
     }
 } else {
     when {
         fromSlot == 2 && toSlot == 3 -> 0L
-        fromSlot == 1 && toSlot == 2 -> 35L
-        fromSlot == 0 && toSlot == 1 -> 70L
-        fromSlot == -1 && toSlot == 0 -> 105L
-        fromSlot == -2 && toSlot == -1 -> 140L
-        fromSlot == -3 && toSlot == -2 -> 175L
+        fromSlot == 1 && toSlot == 2 -> 28L
+        fromSlot == 0 && toSlot == 1 -> 56L
+        fromSlot == -1 && toSlot == 0 -> 84L
+        fromSlot == -2 && toSlot == -1 -> 112L
+        fromSlot == -3 && toSlot == -2 -> 140L
         else -> 0L
     }
 }
@@ -698,6 +703,7 @@ fun FluentRibbonHeroArtwork(
 
         val conveyorItems = remember { mutableStateListOf<HeroConveyorItem>() }
         val measuredWidths = remember { mutableStateMapOf<String, Int>() }
+        val conveyorGen = remember { mutableIntStateOf(0) }
         val lastLineIndex = remember { mutableStateOf<Int?>(null) }
         val lastIsLive = remember { mutableStateOf<Boolean?>(null) }
         val effectiveTokens = remember(centerText, liveLyric?.lineIndex, liveLyric?.tokens) {
@@ -757,6 +763,8 @@ fun FluentRibbonHeroArtwork(
             if (prevMode != true || prevIdx == null || conveyorItems.isEmpty() || abs(idx - prevIdx) != 1) {
                 conveyorItems.clear()
                 measuredWidths.clear()
+                conveyorGen.intValue += 1
+                val gen = conveyorGen.intValue
                 listOf(
                     -2 to prev2Pill,
                     -1 to prevPill,
@@ -777,12 +785,15 @@ fun FluentRibbonHeroArtwork(
                                 isExiting = false,
                                 isNewlyInserted = false,
                                 tokens = if (slot == 0) effectiveTokens else emptyList(),
+                                transitionGen = gen,
                             ),
                         )
                     }
                 }
             } else {
                 val forward = idx > prevIdx
+                conveyorGen.intValue += 1
+                val gen = conveyorGen.intValue
                 val updated = conveyorItems.map { item ->
                     if (item.isExiting) {
                         item
@@ -802,6 +813,7 @@ fun FluentRibbonHeroArtwork(
                             isExiting = exiting,
                             isNewlyInserted = false,
                             tokens = newTokens,
+                            transitionGen = gen,
                         )
                     }
                 }.toMutableList()
@@ -823,6 +835,7 @@ fun FluentRibbonHeroArtwork(
                             isExiting = false,
                             isNewlyInserted = true,
                             tokens = emptyList(),
+                            transitionGen = gen,
                         ),
                     )
                 }
@@ -867,7 +880,23 @@ fun FluentRibbonHeroArtwork(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp),
+                    .height(38.dp)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        val fadePx = 18.dp.toPx().coerceAtMost(size.width * 0.2f)
+                        if (fadePx > 1f) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0f to Color.Transparent,
+                                    (fadePx / size.width).coerceIn(0.01f, 0.45f) to Color.Black,
+                                    (1f - fadePx / size.width).coerceIn(0.55f, 0.99f) to Color.Black,
+                                    1f to Color.Transparent,
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                    },
             ) {
                 conveyorItems.forEach { item ->
                     key(item.id) {
@@ -925,8 +954,9 @@ private fun HeroConveyorPill(
     val alphaAnim = remember { Animatable(slotDepthAlpha(item.initialSlot)) }
     val scaleAnim = remember { Animatable(slotDepthScale(item.initialSlot)) }
     var hasPositioned by remember { mutableStateOf(false) }
+    var appliedStaggerGen by remember { mutableIntStateOf(-1) }
 
-    LaunchedEffect(measuredWidthReady, targetX, item.targetSlot, item.staggerMs, item.isExiting) {
+    LaunchedEffect(measuredWidthReady, targetX, item.targetSlot, item.transitionGen, item.isExiting) {
         if (!measuredWidthReady) return@LaunchedEffect
         if (!hasPositioned) {
             xAnim.snapTo(if (item.isNewlyInserted) spawnX else targetX)
@@ -935,18 +965,23 @@ private fun HeroConveyorPill(
                 focusAnim.snapTo(if (item.targetSlot == 0) 1f else 0f)
                 alphaAnim.snapTo(slotDepthAlpha(item.targetSlot))
                 scaleAnim.snapTo(slotDepthScale(item.targetSlot))
+                appliedStaggerGen = item.transitionGen
                 return@LaunchedEffect
             }
         }
-        if (item.staggerMs > 0L) delay(item.staggerMs)
-        val spec = tween<Float>(durationMillis = 340, easing = FastOutSlowInEasing)
+        val shouldDelay = item.transitionGen != appliedStaggerGen
+        appliedStaggerGen = item.transitionGen
+        if (shouldDelay && item.staggerMs > 0L) delay(item.staggerMs)
+        val xSpec = spring<Float>(dampingRatio = 0.88f, stiffness = 320f, visibilityThreshold = 0.5f)
+        val scaleSpec = spring<Float>(dampingRatio = 0.90f, stiffness = 380f, visibilityThreshold = 0.002f)
+        val fadeSpec = tween<Float>(durationMillis = 260, easing = FastOutSlowInEasing)
         val targetFocus = if (item.targetSlot == 0) 1f else 0f
         val targetAlpha = slotDepthAlpha(item.targetSlot)
         val targetScale = slotDepthScale(item.targetSlot)
-        val j1 = launch { xAnim.animateTo(targetX, spec) }
-        val j2 = launch { focusAnim.animateTo(targetFocus, spec) }
-        val j3 = launch { alphaAnim.animateTo(targetAlpha, spec) }
-        val j4 = launch { scaleAnim.animateTo(targetScale, spec) }
+        val j1 = launch { xAnim.animateTo(targetX, xSpec) }
+        val j2 = launch { focusAnim.animateTo(targetFocus, fadeSpec) }
+        val j3 = launch { alphaAnim.animateTo(targetAlpha, fadeSpec) }
+        val j4 = launch { scaleAnim.animateTo(targetScale, scaleSpec) }
         j1.join(); j2.join(); j3.join(); j4.join()
         if (item.isExiting) {
             onExited(item.id)
@@ -1017,8 +1052,7 @@ private fun HeroConveyorPill(
                                     val startF = tokenIdx.toFloat() / fallbackTotal
                                     val endF = (tokenIdx + 1).toFloat() / fallbackTotal
                                     val local = ((legacyProgress - startF) / (endF - startF).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
-                                    val inv = 1f - local
-                                    val ease = 1f - inv * inv * inv
+                                    val ease = local * local * (3f - 2f * local)
                                     (-1.6f * ease) to (0.54f + 0.46f * ease)
                                 }
                                 translationY = liftDp.dp.toPx()
@@ -1055,6 +1089,7 @@ private data class HeroConveyorItem(
     val isExiting: Boolean,
     val isNewlyInserted: Boolean,
     val tokens: List<HeroLyricToken>,
+    val transitionGen: Int = 0,
 )
 
 private fun splitLyricRibbonTokens(line: String): List<String> {

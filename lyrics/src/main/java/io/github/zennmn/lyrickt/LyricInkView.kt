@@ -35,7 +35,6 @@ import androidx.annotation.RequiresApi
 import java.text.Bidi
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -2285,20 +2284,14 @@ internal class LyricInkView(
                 AmllWordMotion.emphasis(emphasisTime, emphasis.timing, glyph.index, emphasis.count, block.backing)
             } else null
             val sampleTime = if (retirement == null) ordinaryTime else minOf(ordinaryTime, glyph.liftEnd) - returningFor
+            val discreteLeadMs = if (useDiscreteUnitLightUp && retirement == null && active) 85.0 else 0.0
+            val compensatedSampleTime = sampleTime + discreteLeadMs
+            val floatTime = if (useDiscreteUnitLightUp) compensatedSampleTime else sampleTime
             val lift = if (emphasis == null && animationEnabled) {
-                if (sampleTime > glyph.liftStart) {
+                if (floatTime > glyph.liftStart) {
                     if (retirement != null) hasRetiringMotion = true
-                    if (useDiscreteUnitLightUp) {
-                        val floatMs = glyph.liftDuration.coerceIn(140.0, 320.0)
-                        val floatP = ((sampleTime - glyph.liftStart) / floatMs).toFloat().coerceIn(0f, 1f)
-                        if (sampleTime <= glyph.liftStart + floatMs + 120.0) hasActiveFloatMotion = true
-                        val easeOut = 1f - (1f - floatP).toDouble().pow(2.2).toFloat()
-                        val amplitude = if (block.backing) 0.10f else 0.05f
-                        -amplitude * easeOut
-                    } else {
-                        if (sampleTime <= glyph.liftEnd + 80.0) hasActiveFloatMotion = true
-                        AmllWordMotion.normalFloatYEm(sampleTime, glyph.liftStart, glyph.liftDuration, block.backing)
-                    }
+                    if (floatTime <= glyph.liftEnd + 80.0) hasActiveFloatMotion = true
+                    AmllWordMotion.normalFloatYEm(floatTime, glyph.liftStart, glyph.liftDuration, block.backing)
                 } else 0f
             } else 0f
             val scale = emphasisFrame?.scale ?: 1f
@@ -2308,17 +2301,16 @@ internal class LyricInkView(
             val shiftY = if (emphasisFrame == null) em * lift * wordFloatBoost else
                 pivotY * (1f - scale) + em * (emphasisFrame.floatYEm * 0.85f + emphasisFrame.translateYEm * scale * 0.85f)
             if (useDiscreteUnitLightUp) {
-                val riseMs = glyph.liftDuration.coerceIn(65.0, 140.0)
+                val riseMs = glyph.liftDuration.coerceIn(160.0, 280.0)
                 val rawP = if (glyph.animated) {
-                    ((sampleTime - glyph.liftStart) / riseMs).toFloat().coerceIn(0f, 1f)
+                    ((compensatedSampleTime - glyph.liftStart) / riseMs).toFloat().coerceIn(0f, 1f)
                 } else if (active) {
                     1f
                 } else {
                     0f
                 }
-                val invP = 1f - rawP
-                val unitEase = 1f - invP * invP * invP
-                if (glyph.animated && sampleTime >= glyph.liftStart && sampleTime <= glyph.liftStart + riseMs + 100.0) {
+                val unitEase = rawP * rawP * (3f - 2f * rawP)
+                if (glyph.animated && compensatedSampleTime >= glyph.liftStart && compensatedSampleTime <= glyph.liftStart + riseMs + 100.0) {
                     hasActiveFloatMotion = true
                 }
                 if (retirement != null && sampleTime > glyph.liftStart - 80.0) {

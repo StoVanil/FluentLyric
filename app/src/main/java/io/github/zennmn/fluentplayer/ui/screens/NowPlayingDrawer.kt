@@ -1396,6 +1396,7 @@ fun NowPlayingDrawer(
                                 canSkip = state.queue.items.size > 1,
                                 onSwipeNext = { viewModel.skipNext() },
                                 onSwipePrevious = { viewModel.skipPrevious() },
+                                horizontalContentPadding = 16.dp,
                                 swipeBlurEnabled = state.coverSwipeBlurEnabled,
                                 onVerticalDragDown = onPullDrag,
                                 onVerticalRelease = onPullRelease,
@@ -1404,7 +1405,7 @@ fun NowPlayingDrawer(
                                     .fillMaxWidth()
                                     .padding(top = topReserveDp)
                                     .onSizeChanged { miniHeaderHeightPx = it.height }
-                                    .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 0.dp),
+                                    .padding(top = 2.dp),
                             ) { snap, isCenter, _ ->
                                 Row(
                                     modifier = Modifier
@@ -2067,6 +2068,7 @@ private fun LyricsDockControls(
                 value = liveProgress.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
                 onValueChange = { viewModel.previewSeek(it.toLong()) },
                 onValueChangeFinished = { viewModel.seekTo(it.toLong()) },
+                onValueChangeCancelled = { viewModel.cancelPreviewSeek() },
                 valueRange = 0f..duration.toFloat(),
                 trackColor = Color.White.copy(alpha = 0.24f),
                 activeTrackColor = accentColor,
@@ -2230,6 +2232,7 @@ internal fun AppleImmersiveWhiteControls(
                 trackKey = state.queue.currentTrack?.id,
                 onValueChange = { viewModel.previewSeek(it.toLong()) },
                 onValueChangeFinished = { viewModel.seekTo(it.toLong()) },
+                onValueChangeCancelled = { viewModel.cancelPreviewSeek() },
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2413,6 +2416,7 @@ private fun AppleImmersiveSlider(
     palette: ImmersiveWhitePalette,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: (Float) -> Unit,
+    onValueChangeCancelled: (() -> Unit)? = null,
     trackKey: Any? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -2440,6 +2444,7 @@ private fun AppleImmersiveSlider(
     )
     val latestOnChange by rememberUpdatedState(onValueChange)
     val latestOnFinish by rememberUpdatedState(onValueChangeFinished)
+    val latestOnCancel by rememberUpdatedState(onValueChangeCancelled)
 
     val trackBrush = Brush.horizontalGradient(
         colors = listOf(
@@ -2484,7 +2489,9 @@ private fun AppleImmersiveSlider(
                         latestOnFinish(target)
                     },
                     onDragCancel = {
+                        val target = valueRange.start + dragFraction * span
                         dragging = false
+                        latestOnCancel?.invoke() ?: latestOnFinish(target)
                     },
                 )
             },
@@ -3245,6 +3252,7 @@ internal fun MinimalWhiteDotControls(
                 trackKey = state.queue.currentTrack?.id,
                 onValueChange = { viewModel.previewSeek(it.toLong()) },
                 onValueChangeFinished = { viewModel.seekTo(it.toLong()) },
+                onValueChangeCancelled = { viewModel.cancelPreviewSeek() },
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -3395,6 +3403,7 @@ internal fun TransportAndQuickActions(
                 value = liveProgress.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
                 onValueChange = { viewModel.previewSeek(it.toLong()) },
                 onValueChangeFinished = { viewModel.seekTo(it.toLong()) },
+                onValueChangeCancelled = { viewModel.cancelPreviewSeek() },
                 valueRange = 0f..duration.toFloat(),
                 trackColor = Color.White.copy(alpha = 0.24f),
                 activeTrackColor = accentColor,

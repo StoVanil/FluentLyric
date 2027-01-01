@@ -13,6 +13,7 @@ import io.github.zennmn.fluentplayer.ui.components.computeHeroConveyorTargetXs
 import io.github.zennmn.fluentplayer.ui.components.computeHeroHeaderCollapseMetrics
 import io.github.zennmn.fluentplayer.ui.components.computeHeroTitleHandoff
 import io.github.zennmn.fluentplayer.ui.components.computeHeroTokenMotion
+import io.github.zennmn.fluentplayer.ui.components.computeTrackCardSwipeSpacingPx
 import io.github.zennmn.fluentplayer.ui.components.computeXProfileHeaderMetrics
 import io.github.zennmn.fluentplayer.ui.components.fluentDrillTransition
 import io.github.zennmn.fluentplayer.ui.components.fluentTabSlideTransition
@@ -475,30 +476,30 @@ class PlayerMotionAnimationTest {
 
     @Test
     fun heroConveyorStaggerAndTokenMotionFollowSpec() {
-        // 5-slot forward stagger: -2->-3 (0ms) .. 3->2 (175ms)
+        // 5-slot forward stagger: -2->-3 (0ms) .. 3->2 (140ms)
         assertEquals(0L, computeHeroConveyorStaggerMs(fromSlot = -2, toSlot = -3, forward = true))
-        assertEquals(35L, computeHeroConveyorStaggerMs(fromSlot = -1, toSlot = -2, forward = true))
-        assertEquals(70L, computeHeroConveyorStaggerMs(fromSlot = 0, toSlot = -1, forward = true))
-        assertEquals(105L, computeHeroConveyorStaggerMs(fromSlot = 1, toSlot = 0, forward = true))
-        assertEquals(140L, computeHeroConveyorStaggerMs(fromSlot = 2, toSlot = 1, forward = true))
-        assertEquals(175L, computeHeroConveyorStaggerMs(fromSlot = 3, toSlot = 2, forward = true))
+        assertEquals(28L, computeHeroConveyorStaggerMs(fromSlot = -1, toSlot = -2, forward = true))
+        assertEquals(56L, computeHeroConveyorStaggerMs(fromSlot = 0, toSlot = -1, forward = true))
+        assertEquals(84L, computeHeroConveyorStaggerMs(fromSlot = 1, toSlot = 0, forward = true))
+        assertEquals(112L, computeHeroConveyorStaggerMs(fromSlot = 2, toSlot = 1, forward = true))
+        assertEquals(140L, computeHeroConveyorStaggerMs(fromSlot = 3, toSlot = 2, forward = true))
 
         // Backward stagger mirrors forward sequence
         assertEquals(0L, computeHeroConveyorStaggerMs(fromSlot = 2, toSlot = 3, forward = false))
-        assertEquals(35L, computeHeroConveyorStaggerMs(fromSlot = 1, toSlot = 2, forward = false))
-        assertEquals(70L, computeHeroConveyorStaggerMs(fromSlot = 0, toSlot = 1, forward = false))
-        assertEquals(105L, computeHeroConveyorStaggerMs(fromSlot = -1, toSlot = 0, forward = false))
-        assertEquals(140L, computeHeroConveyorStaggerMs(fromSlot = -2, toSlot = -1, forward = false))
-        assertEquals(175L, computeHeroConveyorStaggerMs(fromSlot = -3, toSlot = -2, forward = false))
+        assertEquals(28L, computeHeroConveyorStaggerMs(fromSlot = 1, toSlot = 2, forward = false))
+        assertEquals(56L, computeHeroConveyorStaggerMs(fromSlot = 0, toSlot = 1, forward = false))
+        assertEquals(84L, computeHeroConveyorStaggerMs(fromSlot = -1, toSlot = 0, forward = false))
+        assertEquals(112L, computeHeroConveyorStaggerMs(fromSlot = -2, toSlot = -1, forward = false))
+        assertEquals(140L, computeHeroConveyorStaggerMs(fromSlot = -3, toSlot = -2, forward = false))
 
-        // Per-token discrete float (lowered to -1.6.dp) & snappy cubic ease-out curve
-        val (lift0, alpha0) = computeHeroTokenMotion(mediaMs = 950.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
+        // Per-token discrete float (lowered to -1.6.dp) with full smoothstep curve + 75ms lead compensation
+        val (lift0, alpha0) = computeHeroTokenMotion(mediaMs = 900.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
         assertEquals(0f, lift0, 1e-4f)
         assertEquals(0.54f, alpha0, 1e-4f)
 
-        val (liftEarly, alphaEarly) = computeHeroTokenMotion(mediaMs = 1040.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
-        assertTrue("Expected immediate fast-out lift at 40ms, got $liftEarly", liftEarly < -0.8f && liftEarly > -1.6f)
-        assertTrue(alphaEarly > 0.75f && alphaEarly < 1f)
+        val (liftOnBeat, alphaOnBeat) = computeHeroTokenMotion(mediaMs = 1000.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
+        assertTrue("Expected smooth lead-in motion right on beat (1000ms), got $liftOnBeat", liftOnBeat < -0.25f && liftOnBeat > -1.1f)
+        assertTrue("Expected smooth lead-in alpha right on beat (1000ms), got $alphaOnBeat", alphaOnBeat > 0.65f && alphaOnBeat < 0.88f)
 
         val (liftEnd, alphaEnd) = computeHeroTokenMotion(mediaMs = 1200.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
         assertEquals(-1.6f, liftEnd, 1e-4f)
@@ -552,6 +553,25 @@ class PlayerMotionAnimationTest {
                     gap >= gapPx - 0.5f,
                 )
             }
+        }
+    }
+
+    @Test
+    fun trackCardSwipeSpacingKeepsNeighborsOffScreenAtRest() {
+        val viewportW = 390f
+        val cardGap = 14f
+        val clearance = 4f
+        for (pad in listOf(12f, 16f)) {
+            val spacing = computeTrackCardSwipeSpacingPx(viewportW, pad, cardGap, clearance)
+            val cardW = viewportW - pad * 2f
+            val prevRight = -spacing + pad + cardW
+            val nextLeft = spacing + pad
+            val curLeft = pad
+            val curRight = pad + cardW
+            assertTrue("Prev card must be strictly off-screen left for pad=$pad (prevRight=$prevRight)", prevRight <= -clearance + 1e-3f)
+            assertTrue("Next card must be strictly off-screen right for pad=$pad (nextLeft=$nextLeft)", nextLeft >= viewportW + clearance - 1e-3f)
+            assertTrue("Visual gap between prev and current must be >= cardGap (gap=${curLeft - prevRight})", curLeft - prevRight >= cardGap - 1e-3f)
+            assertTrue("Visual gap between current and next must be >= cardGap (gap=${nextLeft - curRight})", nextLeft - curRight >= cardGap - 1e-3f)
         }
     }
 }

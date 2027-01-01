@@ -2,8 +2,14 @@ package io.github.zennmn.fluentplayer.ui.screens
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,28 +51,38 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.rememberHazeState
 import io.github.zennmn.fluentplayer.ui.components.conditionalHazeSource
 import io.github.zennmn.fluentplayer.PlayerUiState
 import io.github.zennmn.fluentplayer.PlayerViewModel
+import io.github.zennmn.fluentplayer.core.ArchiveStore
 import io.github.zennmn.fluentplayer.core.ArtworkImageLoader
+import io.github.zennmn.fluentplayer.ui.components.FluentPlaylistTrackArchiveSheet
+import kotlinx.coroutines.launch
 import io.github.zennmn.fluentplayer.core.ncm.LocalAccountStore
 import io.github.zennmn.fluentplayer.core.ncm.NcmAlbum
 import io.github.zennmn.fluentplayer.core.ncm.NcmArtist
@@ -177,6 +193,7 @@ fun NeteaseScreen(
     }
     val selectedPlaylist = state.ncmSelectedPlaylist
     val favoriteIds = state.activeFavoriteSongIds
+    var showPlaylistArchiveSheet by remember(selectedPlaylist?.id) { mutableStateOf(false) }
 
     val renderNcmBody: @Composable (Dp) -> Unit = { headerTopPad ->
         // Scrollable content wrapped in hazeSource for live GPU backdrop blur under top header
@@ -194,71 +211,105 @@ fun NeteaseScreen(
         ) { activeKey ->
         if (activeKey == "playlist" && selectedPlaylist != null) {
             val activePlaylist = selectedPlaylist
-            if (state.ncmIsLoadingFeed && state.ncmPlaylistTracks.isEmpty()) {
-                PlaylistLoadingSkeletonList(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = headerTopPad, bottom = listBottomPad, start = hPad, end = hPad),
-                )
-            } else if (state.ncmPlaylistTracks.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = headerTopPad, bottom = listBottomPad, start = hPad, end = hPad),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    EmptyStateCard(
-                        title = "暂无曲目",
-                        subtitle = when (activePlaylist.id) {
-                            LocalAccountStore.LOCAL_FAVORITES_PLAYLIST_ID -> "在歌曲右侧点击爱心即可加入本地收藏"
-                            LocalAccountStore.LOCAL_HISTORY_PLAYLIST_ID -> "播放网易云歌曲后会自动记录在本地"
-                            else -> "该歌单当前没有可显示曲目"
-                        },
-                    )
-                }
-            } else {
-                val leftSwipeLabel = when (activePlaylist.id) {
-                    LocalAccountStore.LOCAL_FAVORITES_PLAYLIST_ID -> "取消收藏"
-                    LocalAccountStore.LOCAL_HISTORY_PLAYLIST_ID -> "删除记录"
-                    else -> "移出"
-                }
-                val filteredPlaylistTracks = remember(state.ncmPlaylistTracks, playlistSearchQuery) {
-                    val q = playlistSearchQuery.trim()
-                    if (q.isEmpty()) state.ncmPlaylistTracks
-                    else state.ncmPlaylistTracks.filter {
-                        it.name.contains(q, ignoreCase = true) ||
-                            it.artists.contains(q, ignoreCase = true) ||
-                            it.album.contains(q, ignoreCase = true)
+            val isRecentHistory = activePlaylist.id == LocalAccountStore.LOCAL_HISTORY_PLAYLIST_ID
+            val playlistArchivedTracks = remember(state.archivedTracks, activePlaylist.id) {
+                ArchiveStore.tracksForPlaylist(state.archivedTracks, activePlaylist.id)
+            }
+            val archivedSongIds = remember(playlistArchivedTracks) {
+                playlistArchivedTracks.mapNotNull { it.ncmSongId }.toSet()
+            }
+            val visiblePlaylistTracks = remember(state.ncmPlaylistTracks, archivedSongIds) {
+                if (archivedSongIds.isEmpty()) state.ncmPlaylistTracks
+                else state.ncmPlaylistTracks.filterNot { it.id in archivedSongIds }
+            }
+            val playlistInlineUndos = remember(state.inlineArchiveUndos, activePlaylist.id) {
+                state.inlineArchiveUndos.filter { it.scopeKey == "playlist_${activePlaylist.id}" }
+            }
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (playlistInlineUndos.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = hPad, end = hPad, top = headerTopPad, bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        playlistInlineUndos.forEach { undoItem ->
+                            FluentInlineArchiveUndoCard(
+                                title = undoItem.title,
+                                subtitle = undoItem.subtitle,
+                                onUndo = { viewModel.undoInlineArchive(undoItem.key) },
+                                onOpenArchive = { showPlaylistArchiveSheet = true },
+                            )
+                        }
                     }
                 }
-                NcmSongList(
-                    songs = filteredPlaylistTracks,
-                    favoriteIds = favoriteIds,
-                    currentNcmId = state.queue.currentTrack?.ncmSongId,
-                    columns = songCols,
-                    compactGridCard = songCols >= 2 && !windowInfo.isWide,
-                    revealOrigin = state.cardRevealOrigin,
-                    contentPadding = PaddingValues(start = hPad, end = hPad, top = headerTopPad, bottom = listBottomPad),
-                    viewModel = viewModel,
-                    listKey = activePlaylist.id,
-                    autoLocateCurrent = false,
-                    locateSignal = playlistLocateSignal,
-                    scrollTopSignal = playlistScrollTopSignal,
-                    onPlay = { song ->
-                        viewModel.playNcmSongList(
-                            filteredPlaylistTracks,
-                            filteredPlaylistTracks.indexOf(song).coerceAtLeast(0),
-                            sourcePlaylistId = activePlaylist.id,
+                val contentTopPad = if (playlistInlineUndos.isNotEmpty()) 2.dp else headerTopPad
+                if (state.ncmIsLoadingFeed && state.ncmPlaylistTracks.isEmpty()) {
+                    PlaylistLoadingSkeletonList(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = contentTopPad, bottom = listBottomPad, start = hPad, end = hPad),
+                    )
+                } else if (visiblePlaylistTracks.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(top = contentTopPad, bottom = listBottomPad, start = hPad, end = hPad),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        EmptyStateCard(
+                            title = if (playlistArchivedTracks.isNotEmpty()) "曲目均已归档" else "暂无曲目",
+                            subtitle = when {
+                                playlistArchivedTracks.isNotEmpty() -> "点击右上角「归档」按钮可恢复本歌单歌曲"
+                                activePlaylist.id == LocalAccountStore.LOCAL_FAVORITES_PLAYLIST_ID -> "在歌曲右侧点击爱心即可加入本地收藏"
+                                activePlaylist.id == LocalAccountStore.LOCAL_HISTORY_PLAYLIST_ID -> "播放网易云歌曲后会自动记录在本地"
+                                else -> "该歌单当前没有可显示曲目"
+                            },
                         )
-                        onSongStarted()
-                    },
-                    onPlayNext = { song -> viewModel.playNcmSongNext(song) },
-                    leftSwipeLabel = leftSwipeLabel,
-                    onSwipeRemove = { song -> viewModel.removeSongFromCurrentPlaylistView(song) },
-                    onToggleFavorite = { song -> viewModel.toggleLocalFavorite(song) },
-                    onEnqueue = { song -> viewModel.enqueueNcmSong(song) },
-                    modifier = Modifier.fillMaxSize(),
-                )
+                    }
+                } else {
+                    val filteredPlaylistTracks = remember(visiblePlaylistTracks, playlistSearchQuery) {
+                        val q = playlistSearchQuery.trim()
+                        if (q.isEmpty()) visiblePlaylistTracks
+                        else visiblePlaylistTracks.filter {
+                            it.name.contains(q, ignoreCase = true) ||
+                                it.artists.contains(q, ignoreCase = true) ||
+                                it.album.contains(q, ignoreCase = true)
+                        }
+                    }
+                    NcmSongList(
+                        songs = filteredPlaylistTracks,
+                        favoriteIds = favoriteIds,
+                        currentNcmId = state.queue.currentTrack?.ncmSongId,
+                        columns = songCols,
+                        compactGridCard = songCols >= 2 && !windowInfo.isWide,
+                        revealOrigin = state.cardRevealOrigin,
+                        contentPadding = PaddingValues(start = hPad, end = hPad, top = contentTopPad, bottom = listBottomPad),
+                        viewModel = viewModel,
+                        listKey = activePlaylist.id,
+                        autoLocateCurrent = false,
+                        locateSignal = playlistLocateSignal,
+                        scrollTopSignal = playlistScrollTopSignal,
+                        enableSwipe = !isRecentHistory,
+                        onPlay = { song ->
+                            viewModel.playNcmSongList(
+                                filteredPlaylistTracks,
+                                filteredPlaylistTracks.indexOf(song).coerceAtLeast(0),
+                                sourcePlaylistId = activePlaylist.id,
+                            )
+                            onSongStarted()
+                        },
+                        onPlayNext = { song -> viewModel.playNcmSongNext(song) },
+                        leftSwipeLabel = "归档",
+                        onSwipeRemove = if (isRecentHistory) null else { song ->
+                            val idx = visiblePlaylistTracks.indexOf(song).coerceAtLeast(0)
+                            viewModel.archiveSongInPlaylist(song, activePlaylist, idx)
+                        },
+                        onToggleFavorite = { song -> viewModel.toggleLocalFavorite(song) },
+                        onEnqueue = { song -> viewModel.enqueueNcmSong(song) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
         } else {
             AnimatedContent(
@@ -268,37 +319,48 @@ fun NeteaseScreen(
             ) { activeSubTab ->
             when (activeSubTab) {
                 0 -> {
-                    NeteaseRecommendFeed(
-                        state = state,
-                        viewModel = viewModel,
-                        favoriteIds = favoriteIds,
-                        hPad = hPad,
-                        topPad = headerTopPad,
-                        bottomPad = listBottomPad,
-                        onOpenPlaylist = { viewModel.openNcmPlaylist(it) },
-                        onPlaySong = { song ->
-                            viewModel.playNcmSong(song, autoPlay = true)
-                            onSongStarted()
+                    NeteasePullToRefreshContainer(
+                        isRefreshing = state.ncmIsLoadingFeed,
+                        canPullToRefresh = {
+                            recommendListState.firstVisibleItemIndex == 0 &&
+                                recommendListState.firstVisibleItemScrollOffset == 0 &&
+                                (!useMobileHeroHeader || !state.heroTitleBarEnabled || heroCollapseState.progress <= 0.02f)
                         },
-                        onPlaySongList = { songs, startIdx ->
-                            viewModel.playNcmSongList(songs, startIdx)
-                            onSongStarted()
-                        },
-                        onStartHeartbeat = {
-                            if (viewModel.startHeartbeatMode()) onSongStarted()
-                        },
-                        onStartPersonalFm = {
-                            viewModel.startPersonalFm { onSongStarted() }
-                        },
-                        onOpenHotSongs = { viewModel.openHotSongsChart() },
-                        onOpenRadar = { viewModel.openRadarPlaylist() },
-                        onOpenSimilarSongs = { viewModel.openSimilarSongsPlaylist() },
-                        onOpenStats = onOpenStats,
-                        onOpenDownloads = onOpenDownloads,
-                        onToggleFavorite = { viewModel.toggleLocalFavorite(it) },
-                        onOpenLogin = onOpenLogin,
-                        listState = recommendListState,
-                    )
+                        indicatorTopPad = headerTopPad,
+                        onRefresh = { viewModel.refreshNcmSession() },
+                    ) {
+                        NeteaseRecommendFeed(
+                            state = state,
+                            viewModel = viewModel,
+                            favoriteIds = favoriteIds,
+                            hPad = hPad,
+                            topPad = headerTopPad,
+                            bottomPad = listBottomPad,
+                            onOpenPlaylist = { viewModel.openNcmPlaylist(it) },
+                            onPlaySong = { song ->
+                                viewModel.playNcmSong(song, autoPlay = true)
+                                onSongStarted()
+                            },
+                            onPlaySongList = { songs, startIdx ->
+                                viewModel.playNcmSongList(songs, startIdx)
+                                onSongStarted()
+                            },
+                            onStartHeartbeat = {
+                                if (viewModel.startHeartbeatMode()) onSongStarted()
+                            },
+                            onStartPersonalFm = {
+                                viewModel.startPersonalFm { onSongStarted() }
+                            },
+                            onOpenHotSongs = { viewModel.openHotSongsChart() },
+                            onOpenRadar = { viewModel.openRadarPlaylist() },
+                            onOpenSimilarSongs = { viewModel.openSimilarSongsPlaylist() },
+                            onOpenStats = onOpenStats,
+                            onOpenDownloads = onOpenDownloads,
+                            onToggleFavorite = { viewModel.toggleLocalFavorite(it) },
+                            onOpenLogin = onOpenLogin,
+                            listState = recommendListState,
+                        )
+                    }
                 }
 
                 1 -> {
@@ -640,18 +702,40 @@ fun NeteaseScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.longPressCopy(text = headerPlaylist.name, label = "歌单名"),
                             )
+                            val headerArchivedIds = remember(state.archivedTracks, headerPlaylist.id) {
+                                ArchiveStore.archivedNcmIdsForPlaylist(state.archivedTracks, headerPlaylist.id)
+                            }
+                            val headerVisibleTracks = remember(state.ncmPlaylistTracks, headerArchivedIds) {
+                                if (headerArchivedIds.isEmpty()) state.ncmPlaylistTracks
+                                else state.ncmPlaylistTracks.filterNot { it.id in headerArchivedIds }
+                            }
                             val playlistCountText = when {
                                 state.ncmIsLoadingFeed && state.ncmPlaylistTracks.isNotEmpty() -> {
                                     val total = headerPlaylist.trackCount.coerceAtLeast(state.ncmPlaylistTracks.size)
-                                    "已加载 ${state.ncmPlaylistTracks.size} / $total 首..."
+                                    "已加载 ${headerVisibleTracks.size} / $total 首..."
                                 }
                                 state.ncmIsLoadingFeed -> "正在加载曲目..."
-                                else -> "共 ${state.ncmPlaylistTracks.size} 首"
+                                headerArchivedIds.isNotEmpty() -> "共 ${headerVisibleTracks.size} 首 · 已归档 ${headerArchivedIds.size}"
+                                else -> "共 ${headerVisibleTracks.size} 首"
                             }
                             FluentText(
                                 text = playlistCountText,
                                 style = FluentTheme.typography.badge,
                                 color = colors.textSecondary,
+                            )
+                        }
+                        if (headerPlaylist.id != LocalAccountStore.LOCAL_HISTORY_PLAYLIST_ID) {
+                            val archivedCount = remember(state.archivedTracks, headerPlaylist.id) {
+                                ArchiveStore.tracksForPlaylist(state.archivedTracks, headerPlaylist.id).size
+                            }
+                            FluentSubtleIconButton(
+                                onClick = { showPlaylistArchiveSheet = true },
+                                imageVector = FluentIcons.FolderOpen,
+                                contentDescription = "歌单归档",
+                                tint = if (archivedCount > 0) colors.accent else colors.textSecondary,
+                                containerColor = if (archivedCount > 0) colors.accentContainer else colors.controlFill,
+                                size = 34.dp,
+                                iconSize = 16.dp,
                             )
                         }
                         FluentSubtleIconButton(
@@ -693,10 +777,14 @@ fun NeteaseScreen(
                                 )
                             }
                         }
-                        if (state.ncmPlaylistTracks.isNotEmpty()) {
+                        val playableHeaderTracks = remember(state.ncmPlaylistTracks, state.archivedTracks, headerPlaylist.id) {
+                            val ids = ArchiveStore.archivedNcmIdsForPlaylist(state.archivedTracks, headerPlaylist.id)
+                            if (ids.isEmpty()) state.ncmPlaylistTracks else state.ncmPlaylistTracks.filterNot { it.id in ids }
+                        }
+                        if (playableHeaderTracks.isNotEmpty()) {
                             FluentAccentButton(
                                 onClick = {
-                                    viewModel.playNcmSongList(state.ncmPlaylistTracks, 0, sourcePlaylistId = headerPlaylist.id)
+                                    viewModel.playNcmSongList(playableHeaderTracks, 0, sourcePlaylistId = headerPlaylist.id)
                                     onSongStarted()
                                 },
                                 contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
@@ -771,17 +859,7 @@ fun NeteaseScreen(
                             onSelect = onChangeSubTab,
                             modifier = Modifier.weight(1f),
                         )
-                        if (subTab == 0) {
-                            FluentSubtleIconButton(
-                                onClick = { viewModel.refreshNcmSession() },
-                                imageVector = FluentIcons.Refresh,
-                                contentDescription = "刷新推荐",
-                                tint = colors.textSecondary,
-                                containerColor = colors.controlFill,
-                                size = 34.dp,
-                                iconSize = 17.dp,
-                            )
-                        } else {
+                        if (subTab != 0) {
                             val isSongMode = subTab == 1
                             val activeDouble = if (isSongMode) state.songListDoubleColumn else state.playlistDoubleColumn
                             FluentSubtleIconButton(
@@ -1074,6 +1152,21 @@ fun NeteaseScreen(
                 }
             }
         }
+
+        if (selectedPlaylist != null && selectedPlaylist.id != LocalAccountStore.LOCAL_HISTORY_PLAYLIST_ID) {
+            val sheetTracks = remember(state.archivedTracks, selectedPlaylist.id) {
+                ArchiveStore.tracksForPlaylist(state.archivedTracks, selectedPlaylist.id)
+            }
+            FluentPlaylistTrackArchiveSheet(
+                visible = showPlaylistArchiveSheet,
+                playlistName = selectedPlaylist.name,
+                archivedTracks = sheetTracks,
+                onDismiss = { showPlaylistArchiveSheet = false },
+                onRestoreTrack = { viewModel.restoreArchivedTrackInPlaylist(it) },
+                onRestoreAll = { viewModel.restoreAllArchivedTracksForPlaylist(selectedPlaylist.id) },
+                onClear = { viewModel.clearArchivedTracksForPlaylist(selectedPlaylist.id) },
+            )
+        }
     }
 
 @Composable
@@ -1200,6 +1293,7 @@ private fun NcmSongList(
     autoLocateCurrent: Boolean = false,
     locateSignal: Int = 0,
     scrollTopSignal: Int = 0,
+    enableSwipe: Boolean = true,
     onPlay: (NcmSong) -> Unit,
     onPlayNext: (NcmSong) -> Unit = {},
     leftSwipeLabel: String = "移除",
@@ -1244,18 +1338,31 @@ private fun NcmSongList(
                     .animateItem()
                     .fluentCardReveal(song.id, index, columns, revealOrigin, revealedKeys = revealedKeys, scrollSpeedDpPerSec = velocity.scrollSpeedDpPerSec)
                 if (compactGridCard) {
-                    FluentSwipeSongRow(
-                        itemKey = "ncm_grid_${song.id}",
-                        canSwipeRight = true,
-                        rightLabel = "下一首",
-                        onSwipeRight = { onPlayNext(song) },
-                        canSwipeLeft = onSwipeRemove != null,
-                        leftLabel = if (leftSwipeLabel == "移除") "归档" else leftSwipeLabel,
-                        onSwipeLeft = { onSwipeRemove?.invoke(song) },
-                        isArchiveStyle = true,
-                        cornerRadius = 10.dp,
-                        modifier = animMod,
-                    ) {
+                    if (enableSwipe) {
+                        FluentSwipeSongRow(
+                            itemKey = "ncm_grid_${song.id}",
+                            canSwipeRight = true,
+                            rightLabel = "下一首",
+                            onSwipeRight = { onPlayNext(song) },
+                            canSwipeLeft = onSwipeRemove != null,
+                            leftLabel = if (leftSwipeLabel == "移除") "归档" else leftSwipeLabel,
+                            onSwipeLeft = { onSwipeRemove?.invoke(song) },
+                            isArchiveStyle = true,
+                            cornerRadius = 10.dp,
+                            modifier = animMod,
+                        ) {
+                            NcmSongGridCard(
+                                song = song,
+                                isCurrent = song.id == currentNcmId,
+                                isFavorite = song.id in favoriteIds,
+                                viewModel = viewModel,
+                                lowResArtwork = velocity.isFastScrolling,
+                                onClick = { onPlay(song) },
+                                onToggleFavorite = { onToggleFavorite(song) },
+                                onEnqueue = { onEnqueue(song) },
+                            )
+                        }
+                    } else {
                         NcmSongGridCard(
                             song = song,
                             isCurrent = song.id == currentNcmId,
@@ -1265,6 +1372,7 @@ private fun NcmSongList(
                             onClick = { onPlay(song) },
                             onToggleFavorite = { onToggleFavorite(song) },
                             onEnqueue = { onEnqueue(song) },
+                            modifier = animMod,
                         )
                     }
                 } else {
@@ -1312,18 +1420,32 @@ private fun NcmSongList(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             itemsIndexed(songs, key = { _, it -> it.id }, contentType = { _, _ -> "ncm_song_row" }) { index, song ->
-                FluentSwipeSongRow(
-                    itemKey = song.id,
-                    canSwipeRight = true,
-                    rightLabel = "下一首播放",
-                    onSwipeRight = { onPlayNext(song) },
-                    canSwipeLeft = onSwipeRemove != null,
-                    leftLabel = leftSwipeLabel,
-                    onSwipeLeft = onSwipeRemove?.let { cb -> { cb(song) } },
-                    modifier = Modifier
-                        .animateItem()
-                        .fluentCardReveal(song.id, index, 1, revealOrigin, revealedKeys = revealedKeys, scrollSpeedDpPerSec = velocity.scrollSpeedDpPerSec),
-                ) {
+                val rowAnimMod = Modifier
+                    .animateItem()
+                    .fluentCardReveal(song.id, index, 1, revealOrigin, revealedKeys = revealedKeys, scrollSpeedDpPerSec = velocity.scrollSpeedDpPerSec)
+                if (enableSwipe) {
+                    FluentSwipeSongRow(
+                        itemKey = song.id,
+                        canSwipeRight = true,
+                        rightLabel = "下一首播放",
+                        onSwipeRight = { onPlayNext(song) },
+                        canSwipeLeft = onSwipeRemove != null,
+                        leftLabel = leftSwipeLabel,
+                        onSwipeLeft = onSwipeRemove?.let { cb -> { cb(song) } },
+                        modifier = rowAnimMod,
+                    ) {
+                        NcmSongRow(
+                            song = song,
+                            isCurrent = song.id == currentNcmId,
+                            isFavorite = song.id in favoriteIds,
+                            viewModel = viewModel,
+                            lowResArtwork = velocity.isFastScrolling,
+                            onClick = { onPlay(song) },
+                            onToggleFavorite = { onToggleFavorite(song) },
+                            onEnqueue = { onEnqueue(song) },
+                        )
+                    }
+                } else {
                     NcmSongRow(
                         song = song,
                         isCurrent = song.id == currentNcmId,
@@ -1333,6 +1455,7 @@ private fun NcmSongList(
                         onClick = { onPlay(song) },
                         onToggleFavorite = { onToggleFavorite(song) },
                         onEnqueue = { onEnqueue(song) },
+                        modifier = rowAnimMod,
                     )
                 }
             }
@@ -1858,6 +1981,149 @@ private fun PlaylistLoadingSkeletonList(
                         .height(12.dp)
                         .clip(RoundedCornerShape(4.dp))
                         .background(brush),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NeteasePullToRefreshContainer(
+    isRefreshing: Boolean,
+    canPullToRefresh: () -> Boolean,
+    indicatorTopPad: Dp,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val colors = FluentTheme.colors
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val triggerPx = with(density) { 68.dp.toPx() }
+    val maxPullPx = with(density) { 116.dp.toPx() }
+    val holdPx = with(density) { 52.dp.toPx() }
+    val pullOffset = remember { Animatable(0f) }
+    var userTriggeredRefresh by remember { mutableStateOf(false) }
+    var crossedThreshold by remember { mutableStateOf(false) }
+
+    val latestCanPull = androidx.compose.runtime.rememberUpdatedState(canPullToRefresh)
+    val latestOnRefresh = androidx.compose.runtime.rememberUpdatedState(onRefresh)
+
+    LaunchedEffect(isRefreshing, userTriggeredRefresh) {
+        if (!isRefreshing && userTriggeredRefresh) {
+            userTriggeredRefresh = false
+            crossedThreshold = false
+            pullOffset.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+        }
+    }
+
+    val pullConnection = remember(triggerPx, maxPullPx, holdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < 0f && pullOffset.value > 0f && !userTriggeredRefresh) {
+                    val cur = pullOffset.value
+                    val next = (cur + available.y).coerceAtLeast(0f)
+                    val consumedY = next - cur
+                    if (next < triggerPx) crossedThreshold = false
+                    scope.launch { pullOffset.snapTo(next) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && !userTriggeredRefresh && latestCanPull.value()) {
+                    val delta = available.y * 0.48f
+                    val next = (pullOffset.value + delta).coerceIn(0f, maxPullPx)
+                    if (next >= triggerPx && !crossedThreshold) {
+                        crossedThreshold = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    } else if (next < triggerPx) {
+                        crossedThreshold = false
+                    }
+                    scope.launch { pullOffset.snapTo(next) }
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!userTriggeredRefresh && pullOffset.value > 0f) {
+                    if (pullOffset.value >= triggerPx) {
+                        userTriggeredRefresh = true
+                        latestOnRefresh.value()
+                        pullOffset.animateTo(holdPx, spring(dampingRatio = 0.85f, stiffness = 420f))
+                    } else {
+                        crossedThreshold = false
+                        pullOffset.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                    }
+                    return Velocity.Zero
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val spinTransition = rememberInfiniteTransition(label = "ncmPullRefreshSpin")
+    val infiniteAngle by spinTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "ncmPullRefreshAngle",
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .nestedScroll(pullConnection),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { translationY = pullOffset.value * 0.55f },
+        ) {
+            content()
+        }
+
+        if (pullOffset.value > 1f || userTriggeredRefresh) {
+            val progress = (pullOffset.value / triggerPx).coerceIn(0f, 1f)
+            val label = when {
+                userTriggeredRefresh -> "正在刷新推荐..."
+                pullOffset.value >= triggerPx -> "松手刷新推荐"
+                else -> "下拉刷新"
+            }
+            val iconAngle = if (userTriggeredRefresh) infiniteAngle else progress * 260f
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = indicatorTopPad + 4.dp)
+                    .graphicsLayer {
+                        alpha = (pullOffset.value / (triggerPx * 0.45f)).coerceIn(0f, 1f)
+                        translationY = (pullOffset.value * 0.25f) - 10.dp.toPx()
+                    }
+                    .clip(CircleShape)
+                    .background(colors.cardFill.copy(alpha = 0.94f), CircleShape)
+                    .border(1.dp, colors.cardStroke, CircleShape)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FluentIcon(
+                    imageVector = FluentIcons.Refresh,
+                    contentDescription = null,
+                    tint = if (userTriggeredRefresh || pullOffset.value >= triggerPx) colors.accent else colors.textSecondary,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .graphicsLayer { rotationZ = iconAngle },
+                )
+                FluentText(
+                    text = label,
+                    style = FluentTheme.typography.badge,
+                    color = colors.textPrimary,
                 )
             }
         }

@@ -666,6 +666,7 @@ internal fun MinimalWhiteDotSlider(
     trackKey: Any? = null,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: (Float) -> Unit,
+    onValueChangeCancelled: (() -> Unit)? = null,
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -691,6 +692,7 @@ internal fun MinimalWhiteDotSlider(
     )
     val latestOnChange by rememberUpdatedState(onValueChange)
     val latestOnFinish by rememberUpdatedState(onValueChangeFinished)
+    val latestOnCancel by rememberUpdatedState(onValueChangeCancelled)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -721,7 +723,11 @@ internal fun MinimalWhiteDotSlider(
                         dragging = false
                         latestOnFinish(target)
                     },
-                    onDragCancel = { dragging = false },
+                    onDragCancel = {
+                        val target = valueRange.start + dragFraction * span
+                        dragging = false
+                        latestOnCancel?.invoke() ?: latestOnFinish(target)
+                    },
                 )
             },
         contentAlignment = Alignment.CenterStart,

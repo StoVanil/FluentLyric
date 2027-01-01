@@ -18,6 +18,7 @@ data class ArchivedTrackRecord(
     val coverUrl: String? = null,
     val sourceLabel: String = "播放列表",
     val archivedAtMs: Long = 0L,
+    val playlistId: Long? = null,
 )
 
 @Serializable
@@ -42,6 +43,15 @@ object ArchiveStore {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+
+    fun tracksForPlaylist(tracks: List<ArchivedTrackRecord>, playlistId: Long): List<ArchivedTrackRecord> =
+        tracks.filter { it.playlistId == playlistId }
+
+    fun archivedNcmIdsForPlaylist(tracks: List<ArchivedTrackRecord>, playlistId: Long): Set<Long> =
+        tracks.asSequence()
+            .filter { it.playlistId == playlistId }
+            .mapNotNull { it.ncmSongId }
+            .toSet()
 
     @Synchronized
     fun load(context: Context): ArchiveSnapshot {

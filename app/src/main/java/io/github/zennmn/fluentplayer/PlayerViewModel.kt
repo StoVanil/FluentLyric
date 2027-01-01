@@ -277,6 +277,7 @@ data class PlayerUiState(
     val ncmSelectedArtist: NcmArtistDetail? = null,
     val ncmSelectedAlbum: NcmAlbumDetail? = null,
     val ncmSelectedUser: NcmUserDetail? = null,
+    val entityDetailDepth: Int = 0,
     val followedArtistIds: Set<Long> = emptySet(),
     val subscribedAlbumIds: Set<Long> = emptySet(),
     val followedUserIds: Set<Long> = emptySet(),
@@ -593,13 +594,12 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             reason: Int,
         ) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-                val target = pendingSeekTargetMs
-                if (target != null) {
-                    pendingSeekTargetMs = null
-                    lyricsView?.confirmSeek(newPosition.positionMs, player.isPlaying, requestedPositionMs = target)
-                } else {
-                    lyricsView?.syncPlayback(newPosition.positionMs, player.isPlaying, discontinuity = true)
+                pendingSeekTargetMs = null
+                val landedMs = newPosition.positionMs.coerceAtLeast(0L)
+                if (!isDraggingSeek) {
+                    emitProgress(landedMs)
                 }
+                lyricsView?.confirmSeek(landedMs, player.isPlaying, requestedPositionMs = null)
             } else if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
                 lyricsView?.syncPlayback(newPosition.positionMs, player.isPlaying, discontinuity = true)
             }
@@ -643,6 +643,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var updateDownloadJob: Job? = null
     private var adjacentArtJob: Job? = null
     private var ncmDetailJob: Job? = null
+    private val entityDetailNavigator = EntityDetailNavigator()
     private var commentsJob: Job? = null
     private var wikiJob: Job? = null
     private val downloadJobs = LinkedHashMap<Long, Job>()
@@ -1258,6 +1259,145 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         item.onUndo()
     }
 
+    fun archiveSongInPlaylist(song: NcmSong, playlist: NcmPlaylist, originalIndex: Int = 0) {
+        val record = ArchivedTrackRecord(
+            id = "ncm:${song.id}",
+            title = song.name,
+            artist = song.artists,
+            album = song.album,
+            uriString = "ncm://${song.id}",
+            durationMs = song.durationMs,
+            ncmSongId = song.id,
+            coverUrl = song.artworkUrl,
+            sourceLabel = playlist.name,
+            archivedAtMs = System.currentTimeMillis(),
+            playlistId = playlist.id,
+        )
+        _uiState.update { st ->
+            val dedup = st.archivedTracks.filterNot { it.id == record.id && it.playlistId == playlist.id }
+            val nextTracks = if (st.ncmSelectedPlaylist?.id == playlist.id) {
+                st.ncmPlaylistTracks.filterNot { it.id == song.id }
+            } else {
+                st.ncmPlaylistTracks
+            }
+            st.copy(
+                archivedTracks = listOf(record) + dedup,
+                ncmPlaylistTracks = nextTracks,
+            )
+        }
+        persistArchiveNow()
+        val scopeKey = "playlist_${playlist.id}"
+        enqueueInlineArchiveUndo(
+            InlineArchiveUndoItem(
+                key = "ncm:${song.id}:$scopeKey",
+                isPlaylist = false,
+                title = song.name,
+                subtitle = "已归档到当前歌单",
+                originalIndex = originalIndex.coerceAtLeast(0),
+                createdAtMs = System.currentTimeMillis(),
+                scopeKey = scopeKey,
+                onUndo = {
+                    _uiState.update { st ->
+                        val restored = if (st.ncmSelectedPlaylist?.id == playlist.id) {
+                            val list = st.ncmPlaylistTracks.toMutableList()
+                            if (list.none { it.id == song.id }) {
+                                list.add(originalIndex.coerceIn(0, list.size), song)
+                            }
+                            list
+                        } else {
+                            st.ncmPlaylistTracks
+                        }
+                        st.copy(
+                            archivedTracks = st.archivedTracks.filterNot { it.id == record.id && it.playlistId == playlist.id },
+                            ncmPlaylistTracks = restored,
+                        )
+                    }
+                    persistArchiveNow()
+                    showToast("已撤销归档「${song.name}」")
+                },
+            ),
+        )
+    }
+
+    fun restoreArchivedTrackInPlaylist(record: ArchivedTrackRecord) {
+        val pid = record.playlistId
+        if (pid == null) {
+            restoreArchivedTrack(record)
+            return
+        }
+        _uiState.update { st ->
+            val remaining = st.archivedTracks.filterNot { it.id == record.id && it.playlistId == pid }
+            val nextTracks = if (st.ncmSelectedPlaylist?.id == pid && record.ncmSongId != null && record.ncmSongId > 0L) {
+                val restoredSong = NcmSong(
+                    id = record.ncmSongId,
+                    name = record.title,
+                    artists = record.artist,
+                    album = record.album,
+                    durationMs = record.durationMs,
+                    artworkUrl = record.coverUrl.orEmpty(),
+                )
+                if (st.ncmPlaylistTracks.none { it.id == restoredSong.id }) {
+                    st.ncmPlaylistTracks + restoredSong
+                } else {
+                    st.ncmPlaylistTracks
+                }
+            } else {
+                st.ncmPlaylistTracks
+            }
+            st.copy(
+                archivedTracks = remaining,
+                ncmPlaylistTracks = nextTracks,
+            )
+        }
+        persistArchiveNow()
+        showToast("已恢复「${record.title}」到「${record.sourceLabel}」")
+    }
+
+    fun restoreAllArchivedTracksForPlaylist(playlistId: Long) {
+        val targets = ArchiveStore.tracksForPlaylist(_uiState.value.archivedTracks, playlistId)
+        if (targets.isEmpty()) return
+        _uiState.update { st ->
+            val remaining = st.archivedTracks.filterNot { it.playlistId == playlistId }
+            val nextTracks = if (st.ncmSelectedPlaylist?.id == playlistId) {
+                val merged = st.ncmPlaylistTracks.toMutableList()
+                val existingIds = merged.mapTo(HashSet()) { it.id }
+                targets.forEach { record ->
+                    val sid = record.ncmSongId
+                    if (sid != null && sid > 0L && existingIds.add(sid)) {
+                        merged.add(
+                            NcmSong(
+                                id = sid,
+                                name = record.title,
+                                artists = record.artist,
+                                album = record.album,
+                                durationMs = record.durationMs,
+                                artworkUrl = record.coverUrl.orEmpty(),
+                            ),
+                        )
+                    }
+                }
+                merged
+            } else {
+                st.ncmPlaylistTracks
+            }
+            st.copy(
+                archivedTracks = remaining,
+                ncmPlaylistTracks = nextTracks,
+            )
+        }
+        persistArchiveNow()
+        showToast("已恢复当前歌单全部归档歌曲")
+    }
+
+    fun clearArchivedTracksForPlaylist(playlistId: Long) {
+        if (_uiState.value.archivedTracks.none { it.playlistId == playlistId }) return
+        _uiState.update { st ->
+            st.copy(archivedTracks = st.archivedTracks.filterNot { it.playlistId == playlistId })
+        }
+        persistArchiveNow()
+        showToast("已清空当前歌单归档")
+    }
+
     fun archiveTrackFromQueue(trackId: String, sourceLabel: String = "播放列表", scopeKey: String = "queue") {
         val prevQueue = _uiState.value.queue
         val idx = prevQueue.items.indexOfFirst { it.id == trackId }
@@ -1677,6 +1817,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         lyricsView?.previewSeek(safeTarget)
     }
 
+    fun cancelPreviewSeek() {
+        if (!isDraggingSeek) return
+        isDraggingSeek = false
+        val pos = player.currentPosition.coerceAtLeast(0L)
+        val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _playbackProgress.value.durationMs
+        emitProgress(pos, dur)
+        lyricsView?.confirmSeek(pos, player.isPlaying, requestedPositionMs = null)
+    }
+
     fun seekTo(targetMs: Long) {
         isDraggingSeek = false
         val safeTarget = targetMs.coerceAtLeast(0L)
@@ -1686,7 +1835,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         player.seekTo(clamped)
         emitProgress(clamped, if (dur != Long.MAX_VALUE) dur else _playbackProgress.value.durationMs)
         _uiState.update { it.copy(positionMs = clamped) }
-        lyricsView?.confirmSeek(clamped, player.isPlaying, requestedPositionMs = clamped)
+        lyricsView?.confirmSeek(clamped, player.isPlaying, requestedPositionMs = null)
     }
 
     fun loadExternalLyrics(uri: Uri) {
@@ -3260,13 +3409,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         ncmDetailJob?.cancel()
         ncmDetailJob = viewModelScope.launch {
-            _uiState.update { it.copy(ncmIsLoadingDetail = true, ncmSelectedAlbum = null, ncmSelectedUser = null, ncmSelectedPlaylist = null) }
+            _uiState.update { it.copy(ncmIsLoadingDetail = true) }
             val result = ncmClient.getArtistDetail(artistId)
             result.onSuccess { detail ->
                 _uiState.update { st ->
+                    entityDetailNavigator.pushCurrent(st, nextKey = "artist_$artistId")
                     val mergedFollowed = if (detail.isFollowed) st.followedArtistIds + artistId else st.followedArtistIds
                     st.copy(
                         ncmSelectedArtist = detail.copy(isFollowed = artistId in mergedFollowed),
+                        ncmSelectedAlbum = null,
+                        ncmSelectedUser = null,
+                        ncmSelectedPlaylist = null,
+                        entityDetailDepth = entityDetailNavigator.depth(hasActive = true),
                         followedArtistIds = mergedFollowed,
                         ncmIsLoadingDetail = false,
                     )
@@ -3279,9 +3433,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun closeNcmArtist() {
-        _uiState.update { it.copy(ncmSelectedArtist = null) }
-    }
+    fun closeNcmArtist() = popEntityDetail()
 
     fun openNcmAlbum(albumId: Long) {
         if (albumId <= 0L) {
@@ -3290,13 +3442,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         ncmDetailJob?.cancel()
         ncmDetailJob = viewModelScope.launch {
-            _uiState.update { it.copy(ncmIsLoadingDetail = true, ncmSelectedArtist = null, ncmSelectedUser = null, ncmSelectedPlaylist = null) }
+            _uiState.update { it.copy(ncmIsLoadingDetail = true) }
             val result = ncmClient.getAlbumDetail(albumId)
             result.onSuccess { detail ->
                 _uiState.update { st ->
+                    entityDetailNavigator.pushCurrent(st, nextKey = "album_$albumId")
                     val mergedSub = if (detail.isSubscribed) st.subscribedAlbumIds + albumId else st.subscribedAlbumIds
                     st.copy(
+                        ncmSelectedArtist = null,
                         ncmSelectedAlbum = detail.copy(isSubscribed = albumId in mergedSub),
+                        ncmSelectedUser = null,
+                        ncmSelectedPlaylist = null,
+                        entityDetailDepth = entityDetailNavigator.depth(hasActive = true),
                         subscribedAlbumIds = mergedSub,
                         ncmIsLoadingDetail = false,
                     )
@@ -3309,9 +3466,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun closeNcmAlbum() {
-        _uiState.update { it.copy(ncmSelectedAlbum = null) }
-    }
+    fun closeNcmAlbum() = popEntityDetail()
 
     fun openNcmUser(uid: Long) {
         if (uid <= 0L) {
@@ -3320,13 +3475,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         ncmDetailJob?.cancel()
         ncmDetailJob = viewModelScope.launch {
-            _uiState.update { it.copy(ncmIsLoadingDetail = true, ncmSelectedArtist = null, ncmSelectedAlbum = null, ncmSelectedPlaylist = null) }
+            _uiState.update { it.copy(ncmIsLoadingDetail = true) }
             val result = ncmClient.getUserDetail(uid)
             result.onSuccess { detail ->
                 _uiState.update { st ->
+                    entityDetailNavigator.pushCurrent(st, nextKey = "user_$uid")
                     val mergedFollowed = if (detail.isFollowed) st.followedUserIds + uid else st.followedUserIds
                     st.copy(
+                        ncmSelectedArtist = null,
+                        ncmSelectedAlbum = null,
                         ncmSelectedUser = detail.copy(isFollowed = uid in mergedFollowed),
+                        ncmSelectedPlaylist = null,
+                        entityDetailDepth = entityDetailNavigator.depth(hasActive = true),
                         followedUserIds = mergedFollowed,
                         ncmIsLoadingDetail = false,
                     )
@@ -3339,8 +3499,57 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun closeNcmUser() {
-        _uiState.update { it.copy(ncmSelectedUser = null) }
+    fun closeNcmUser() = popEntityDetail()
+
+    fun closeAllEntityDetails() {
+        ncmDetailJob?.cancel()
+        entityDetailNavigator.clear()
+        _uiState.update {
+            it.copy(
+                ncmSelectedArtist = null,
+                ncmSelectedAlbum = null,
+                ncmSelectedUser = null,
+                entityDetailDepth = 0,
+                ncmIsLoadingDetail = false,
+            )
+        }
+    }
+
+    private fun popEntityDetail() {
+        ncmDetailJob?.cancel()
+        val prev = entityDetailNavigator.pop()
+        _uiState.update { st ->
+            when (prev) {
+                is EntityDetailEntry.Artist -> st.copy(
+                    ncmSelectedArtist = prev.detail.copy(isFollowed = prev.detail.artist.id in st.followedArtistIds),
+                    ncmSelectedAlbum = null,
+                    ncmSelectedUser = null,
+                    entityDetailDepth = entityDetailNavigator.depth(hasActive = true),
+                    ncmIsLoadingDetail = false,
+                )
+                is EntityDetailEntry.Album -> st.copy(
+                    ncmSelectedArtist = null,
+                    ncmSelectedAlbum = prev.detail.copy(isSubscribed = prev.detail.album.id in st.subscribedAlbumIds),
+                    ncmSelectedUser = null,
+                    entityDetailDepth = entityDetailNavigator.depth(hasActive = true),
+                    ncmIsLoadingDetail = false,
+                )
+                is EntityDetailEntry.User -> st.copy(
+                    ncmSelectedArtist = null,
+                    ncmSelectedAlbum = null,
+                    ncmSelectedUser = prev.detail.copy(isFollowed = prev.detail.uid in st.followedUserIds),
+                    entityDetailDepth = entityDetailNavigator.depth(hasActive = true),
+                    ncmIsLoadingDetail = false,
+                )
+                null -> st.copy(
+                    ncmSelectedArtist = null,
+                    ncmSelectedAlbum = null,
+                    ncmSelectedUser = null,
+                    entityDetailDepth = 0,
+                    ncmIsLoadingDetail = false,
+                )
+            }
+        }
     }
 
     fun toggleFollowArtist(artistId: Long) {
@@ -5101,15 +5310,16 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun confirmPendingSeekIfAny() {
-        val target = pendingSeekTargetMs ?: return
+        pendingSeekTargetMs ?: return
         pendingSeekTargetMs = null
-        lyricsView?.confirmSeek(player.currentPosition.coerceAtLeast(0L), player.isPlaying, requestedPositionMs = target)
+        lyricsView?.confirmSeek(player.currentPosition.coerceAtLeast(0L), player.isPlaying, requestedPositionMs = null)
     }
 
     private fun startTicker() {
         tickerJob?.cancel()
         lastTickerWallMs = System.currentTimeMillis()
         tickerJob = viewModelScope.launch {
+            var lastTickerSyncedPosMs = -1L
             while (isActive) {
                 val now = System.currentTimeMillis()
                 val elapsedWall = (now - lastTickerWallMs).coerceIn(0L, 1_500L)
@@ -5140,14 +5350,18 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 if (!isDraggingSeek) {
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     val dur = player.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _playbackProgress.value.durationMs
+                    val jumped = lastTickerSyncedPosMs >= 0L && kotlin.math.abs(pos - lastTickerSyncedPosMs) > 1_200L
                     emitProgress(pos, dur)
-                    lyricsView?.syncPlayback(pos, player.isPlaying, discontinuity = false)
+                    lyricsView?.syncPlayback(pos, player.isPlaying, discontinuity = jumped)
+                    lastTickerSyncedPosMs = pos
                     if (player.isPlaying && dur > 0L && (dur - pos) in 1L..35_000L) {
                         prefetchNextTrackIfNeeded()
                     }
                     if (player.isPlaying && now - lastProgressPersistMs >= 5_000L) {
                         persistPlaybackProgressNow()
                     }
+                } else {
+                    lastTickerSyncedPosMs = -1L
                 }
                 delay(120L)
             }
@@ -5566,4 +5780,47 @@ fun formatFileSize(bytes: Long): String = when {
     bytes < 1024L -> "$bytes B"
     bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
     else -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+}
+
+internal sealed interface EntityDetailEntry {
+    val key: String
+
+    data class Artist(val detail: NcmArtistDetail) : EntityDetailEntry {
+        override val key: String get() = "artist_${detail.artist.id}"
+    }
+
+    data class Album(val detail: NcmAlbumDetail) : EntityDetailEntry {
+        override val key: String get() = "album_${detail.album.id}"
+    }
+
+    data class User(val detail: NcmUserDetail) : EntityDetailEntry {
+        override val key: String get() = "user_${detail.uid}"
+    }
+}
+
+internal class EntityDetailNavigator(private val maxDepth: Int = 12) {
+    private val backStack = ArrayDeque<EntityDetailEntry>()
+
+    fun pushCurrent(state: PlayerUiState, nextKey: String) {
+        val current = when {
+            state.ncmSelectedArtist != null -> EntityDetailEntry.Artist(state.ncmSelectedArtist)
+            state.ncmSelectedAlbum != null -> EntityDetailEntry.Album(state.ncmSelectedAlbum)
+            state.ncmSelectedUser != null -> EntityDetailEntry.User(state.ncmSelectedUser)
+            else -> null
+        } ?: return
+        if (current.key == nextKey) return
+        if (backStack.lastOrNull()?.key == current.key) return
+        if (backStack.size >= maxDepth) {
+            backStack.removeFirst()
+        }
+        backStack.addLast(current)
+    }
+
+    fun pop(): EntityDetailEntry? = if (backStack.isEmpty()) null else backStack.removeLast()
+
+    fun clear() {
+        backStack.clear()
+    }
+
+    fun depth(hasActive: Boolean): Int = if (!hasActive) 0 else backStack.size + 1
 }

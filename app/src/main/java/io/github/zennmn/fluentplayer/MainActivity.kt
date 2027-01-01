@@ -104,6 +104,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -538,7 +539,7 @@ private fun FluentPlayerApp(
                             openedDetailBehindPlayer = true
                             awaitFrame()
                             isPlayerExpanded = false
-                        } else if (activeDetailKey == null) {
+                        } else {
                             openedDetailBehindPlayer = false
                         }
                     }
@@ -574,6 +575,7 @@ private fun FluentPlayerApp(
                                         ) {
                                             MainHostWithEntityDetail(
                                                 activeEntityDetail = activeEntityDetail,
+                                                entityDetailDepth = state.entityDetailDepth,
                                                 openedDetailBehindPlayer = openedDetailBehindPlayer,
                                                 selectedTab = selectedTab,
                                                 ncmSubTab = ncmSubTab,
@@ -698,6 +700,7 @@ private fun FluentPlayerApp(
                                         ) {
                                             MainHostWithEntityDetail(
                                                 activeEntityDetail = activeEntityDetail,
+                                                entityDetailDepth = state.entityDetailDepth,
                                                 openedDetailBehindPlayer = openedDetailBehindPlayer,
                                                 selectedTab = selectedTab,
                                                 ncmSubTab = ncmSubTab,
@@ -807,6 +810,7 @@ private fun FluentPlayerApp(
                                 ) {
                                     MainHostWithEntityDetail(
                                         activeEntityDetail = activeEntityDetail,
+                                        entityDetailDepth = state.entityDetailDepth,
                                         openedDetailBehindPlayer = openedDetailBehindPlayer,
                                         selectedTab = selectedTab,
                                         ncmSubTab = ncmSubTab,
@@ -937,10 +941,11 @@ private fun FluentPlayerApp(
                                             }
                                             miniDragOffsetPx = 0f
                                         },
+                                        horizontalContentPadding = 12.dp,
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .navigationBarsPadding()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            .padding(vertical = 10.dp),
                                     )
                                 }
 
@@ -1122,7 +1127,7 @@ private fun FluentPlayerApp(
                             viewModel.selectTrack(id, autoPlay = true)
                             showQueueSheet = false
                         },
-                        onRemoveTrack = { id -> viewModel.archiveTrackFromQueue(id, "播放队列", "queue") },
+                        onRemoveTrack = { id -> viewModel.removeTrack(id) },
                         onClearQueue = {
                             viewModel.clearQueue()
                             showQueueSheet = false
@@ -1141,7 +1146,7 @@ private fun FluentPlayerApp(
                         archivedTracks = state.archivedTracks,
                         archivedPlaylists = state.archivedPlaylists,
                         onDismiss = { showArchiveSheet = false },
-                        onRestoreTrack = { viewModel.restoreArchivedTrack(it) },
+                        onRestoreTrack = { viewModel.restoreArchivedTrackInPlaylist(it) },
                         onRestorePlaylist = { viewModel.restoreArchivedPlaylist(it) },
                         onRestoreAllTracks = { viewModel.restoreAllArchivedTracks() },
                         onRestoreAllPlaylists = { viewModel.restoreAllArchivedPlaylists() },
@@ -1548,6 +1553,7 @@ private fun FluentPlayerApp(
 @Composable
 private fun MainHostWithEntityDetail(
     activeEntityDetail: ActiveEntityDetail?,
+    entityDetailDepth: Int = 0,
     openedDetailBehindPlayer: Boolean,
     selectedTab: Int,
     ncmSubTab: Int,
@@ -1583,16 +1589,17 @@ private fun MainHostWithEntityDetail(
     modifier: Modifier = Modifier,
 ) {
     AnimatedContent(
-        targetState = activeEntityDetail,
+        targetState = EntityDetailTransitionState(activeEntityDetail, entityDetailDepth),
         transitionSpec = {
-            if (openedDetailBehindPlayer && targetState != null) {
+            if (openedDetailBehindPlayer && targetState.detail != null) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else {
-                androidNativeDetailTransition(opening = targetState != null)
+                val isOpening = targetState.detail != null && targetState.depth >= initialState.depth
+                androidNativeDetailTransition(opening = isOpening)
             }
         },
-        contentKey = { detail ->
-            when (detail) {
+        contentKey = { navState ->
+            when (val detail = navState.detail) {
                 is ActiveEntityDetail.Artist -> "artist_${detail.data.artist.id}"
                 is ActiveEntityDetail.Album -> "album_${detail.data.album.id}"
                 is ActiveEntityDetail.User -> "user_${detail.data.uid}"
@@ -1601,8 +1608,8 @@ private fun MainHostWithEntityDetail(
         },
         modifier = modifier,
         label = "mainAndEntityDetailHost",
-    ) { detail ->
-        when (detail) {
+    ) { navState ->
+        when (val detail = navState.detail) {
             is ActiveEntityDetail.Artist -> {
                 val activeDetailArtist = detail.data
                 ArtistDetailScreen(
@@ -1661,7 +1668,7 @@ private fun MainHostWithEntityDetail(
                     onBack = { viewModel.closeNcmUser() },
                     onToggleFollow = { viewModel.toggleFollowUser(activeDetailUser.uid) },
                     onOpenPlaylist = { pl ->
-                        viewModel.closeNcmUser()
+                        viewModel.closeAllEntityDetails()
                         onSelectNeteaseTab()
                         viewModel.openNcmPlaylist(pl)
                     },
@@ -1830,7 +1837,7 @@ private fun MainTabContent(
                 onLoadDemo = { viewModel.loadDemoTrack(autoPlay = false) },
                 onSelectTrack = onSelectTrack,
                 onOpenTrackTags = onOpenTrackTags,
-                onRemoveTrack = { id -> viewModel.archiveTrackFromQueue(id, "本地曲库", "library") },
+                onRemoveTrack = { id -> viewModel.removeLocalTrack(id) },
                 onPlayNext = { track -> viewModel.playLocalTrackNext(track) },
                 inlineArchiveUndos = state.inlineArchiveUndos,
                 onUndoInlineArchive = { key -> viewModel.undoInlineArchive(key) },
@@ -2084,6 +2091,7 @@ private fun FluentDesktopTransportBar(
                     trackId = track.id,
                     onPreviewSeek = { viewModel.previewSeek(it) },
                     onSeekTo = { viewModel.seekTo(it) },
+                    onCancelSeek = { viewModel.cancelPreviewSeek() },
                 )
             }
 
@@ -2184,6 +2192,7 @@ private fun LiveSeekRow(
     trackId: String,
     onPreviewSeek: (Long) -> Unit,
     onSeekTo: (Long) -> Unit,
+    onCancelSeek: () -> Unit = {},
 ) {
     val colors = FluentTheme.colors
     val progress = rememberPlaybackProgress(fallbackPositionMs, fallbackDurationMs)
@@ -2202,6 +2211,7 @@ private fun LiveSeekRow(
             value = progress.positionMs.toFloat().coerceIn(0f, duration.toFloat()),
             onValueChange = { onPreviewSeek(it.toLong()) },
             onValueChangeFinished = { onSeekTo(it.toLong()) },
+            onValueChangeCancelled = onCancelSeek,
             valueRange = 0f..duration.toFloat(),
             animateRewind = true,
             trackKey = trackId,
@@ -2418,6 +2428,7 @@ private fun FluentMiniPlayerBar(
     onTitleBoundsChanged: ((Rect) -> Unit)? = null,
     onVerticalSwipeDrag: ((Float) -> Unit)? = null,
     onVerticalSwipeRelease: ((Float) -> Unit)? = null,
+    horizontalContentPadding: Dp = 12.dp,
     modifier: Modifier = Modifier,
 ) {
     val colors = FluentTheme.colors
@@ -2468,6 +2479,7 @@ private fun FluentMiniPlayerBar(
         canSkip = state.queue.items.size > 1,
         onSwipeNext = onSkipNext,
         onSwipePrevious = onSkipPrevious,
+        horizontalContentPadding = horizontalContentPadding,
         swipeBlurEnabled = state.coverSwipeBlurEnabled,
         onVerticalDragUp = onVerticalSwipeDrag,
         onVerticalRelease = onVerticalSwipeRelease,
@@ -2620,3 +2632,8 @@ private sealed interface ActiveEntityDetail {
     data class Album(val data: io.github.zennmn.fluentplayer.core.ncm.NcmAlbumDetail) : ActiveEntityDetail
     data class User(val data: io.github.zennmn.fluentplayer.core.ncm.NcmUserDetail) : ActiveEntityDetail
 }
+
+private data class EntityDetailTransitionState(
+    val detail: ActiveEntityDetail?,
+    val depth: Int,
+)

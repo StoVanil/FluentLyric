@@ -653,6 +653,7 @@ fun FluentSlider(
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    onValueChangeCancelled: (() -> Unit)? = null,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     trackColor: Color = FluentTheme.colors.textPrimary.copy(alpha = 0.24f),
     activeTrackColor: Color = FluentTheme.colors.accent,
@@ -664,6 +665,7 @@ fun FluentSlider(
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val currentOnCancelled by rememberUpdatedState(onValueChangeCancelled)
     var widthPx by remember { mutableFloatStateOf(1f) }
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
@@ -724,7 +726,9 @@ fun FluentSlider(
                         currentOnFinished(finalValue)
                     },
                     onDragCancel = {
+                        val finalValue = valueRange.start + dragFraction * span
                         isDragging = false
+                        currentOnCancelled?.invoke() ?: currentOnFinished(finalValue)
                     },
                 )
             },

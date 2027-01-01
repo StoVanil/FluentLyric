@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +56,22 @@ private data class CardCarouselSession(
 )
 
 /**
+ * Computes horizontal slot spacing for [FullCardTrackSwipeCarousel] so neighboring cards keep at
+ * least [cardGapPx] visual gap AND sit strictly off-screen beyond the viewport edges when resting.
+ */
+fun computeTrackCardSwipeSpacingPx(
+    viewportWidthPx: Float,
+    horizontalPaddingPx: Float,
+    cardGapPx: Float,
+    offscreenClearancePx: Float,
+): Float {
+    val cardWidthPx = (viewportWidthPx - horizontalPaddingPx * 2f).coerceAtLeast(1f)
+    val minByGap = cardWidthPx + cardGapPx
+    val minOffscreen = viewportWidthPx - horizontalPaddingPx + offscreenClearancePx
+    return maxOf(minByGap, minOffscreen).coerceAtLeast(1f)
+}
+
+/**
  * Full-card 3-panel horizontal swipe carousel (modeled after Album Cover [CoverSwipeCarousel]):
  * - Renders `prev / current / next` complete cards (artwork, title, artist, action buttons).
  * - Direction-locked gesture recognizer cleanly forwards vertical drag up (MiniPlayer expand)
@@ -72,6 +89,7 @@ fun FullCardTrackSwipeCarousel(
     onSwipePrevious: () -> Unit,
     modifier: Modifier = Modifier,
     cardGap: Dp = 14.dp,
+    horizontalContentPadding: Dp = 0.dp,
     swipeBlurEnabled: Boolean = true,
     onVerticalDragUp: ((Float) -> Unit)? = null,
     onVerticalDragDown: ((Float) -> Unit)? = null,
@@ -128,7 +146,14 @@ fun FullCardTrackSwipeCarousel(
         pinnedSnapshot ?: current
     }
     val effectiveNext = activeSession?.next ?: next
-    val spacingPx = (cardWidthPx + gapPx).coerceAtLeast(1f)
+    val horizontalPadPx = with(density) { horizontalContentPadding.toPx() }
+    val offscreenClearancePx = with(density) { 4.dp.toPx() }
+    val spacingPx = if (cardWidthPx > 1f) {
+        computeTrackCardSwipeSpacingPx(cardWidthPx, horizontalPadPx, gapPx, offscreenClearancePx)
+    } else {
+        1f
+    }
+    val latestSpacingPx = rememberUpdatedState(spacingPx)
     val activeDrag = abs(offsetX.value) > 0.5f || activeSession != null || isCommitting
     val showNeighbors = canSkip && activeDrag && cardWidthPx > 1f
 
@@ -208,13 +233,13 @@ fun FullCardTrackSwipeCarousel(
                         if (lockedMode == 1) {
                             isDraggingH = false
                             val vx = if (completed) tracker.calculateVelocity().x else 0f
-                            val width = cardWidthPx.coerceAtLeast(1f)
+                            val width = (cardWidthPx - horizontalPadPx * 2f).coerceAtLeast(1f)
                             val threshold = (width * 0.28f).coerceAtLeast(with(density) { 64.dp.toPx() })
                             val session = activeSession
                             val canMove = latestCanSkip.value && session != null
                             val goNext = completed && canMove && (totalH < -threshold || vx < -flingVelThresholdPx)
                             val goPrev = completed && canMove && (totalH > threshold || vx > flingVelThresholdPx)
-                            val stepPx = width + gapPx
+                            val stepPx = latestSpacingPx.value
 
                             if (goNext) {
                                 isCommitting = true
@@ -289,7 +314,8 @@ fun FullCardTrackSwipeCarousel(
                     .then(
                         if (blurDp > 0.dp) Modifier.blur(blurDp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
                         else Modifier,
-                    ),
+                    )
+                    .padding(horizontal = horizontalContentPadding),
             ) {
                 cardContent(snapshot, isCenter, isCenter && isIdle)
             }

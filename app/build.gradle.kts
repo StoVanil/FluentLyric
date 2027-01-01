@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 val keystoreProps = Properties()
@@ -47,8 +48,8 @@ android {
         applicationId = "github.StoVanil.FluentLyric"
         minSdk = 26
         targetSdk = 35
-        versionCode = overrideVersionCode ?: 2000705
-        versionName = overrideVersionName ?: "2.0.7-dev.5"
+        versionCode = overrideVersionCode ?: 2000706
+        versionName = overrideVersionName ?: "2.0.7-dev.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_REPO", "\"StoVanil/FluentLyric\"")
         ndk {
