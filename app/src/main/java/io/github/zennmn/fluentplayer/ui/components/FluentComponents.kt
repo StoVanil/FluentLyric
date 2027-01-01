@@ -90,6 +90,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -167,6 +168,26 @@ fun FluentMicaBackground(
 @Composable
 fun FluentText(
     text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = FluentTheme.typography.body,
+    color: Color = FluentTheme.colors.textPrimary,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    softWrap: Boolean = true,
+) {
+    BasicText(
+        text = text,
+        modifier = modifier,
+        style = style.copy(color = color),
+        maxLines = maxLines,
+        overflow = overflow,
+        softWrap = softWrap,
+    )
+}
+
+@Composable
+fun FluentText(
+    text: AnnotatedString,
     modifier: Modifier = Modifier,
     style: TextStyle = FluentTheme.typography.body,
     color: Color = FluentTheme.colors.textPrimary,

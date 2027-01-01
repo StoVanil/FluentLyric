@@ -100,8 +100,12 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.lerp as lerpFontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
@@ -162,6 +166,7 @@ import io.github.zennmn.fluentplayer.ui.components.meiloXClosingDragFrame
 import io.github.zennmn.fluentplayer.ui.components.meiloXContainerSyncedRect
 import io.github.zennmn.fluentplayer.ui.components.meiloXCoverBloomAlpha
 import io.github.zennmn.fluentplayer.ui.components.meiloXCoverPlaybackSpec
+import io.github.zennmn.fluentplayer.ui.components.meiloXFlyingTitleArcRect
 import io.github.zennmn.fluentplayer.ui.components.meiloXLyricMorphSpring
 import io.github.zennmn.fluentplayer.ui.components.meiloXLyricsAlpha
 import io.github.zennmn.fluentplayer.ui.components.meiloXLyricsCardBackdropAlpha
@@ -422,6 +427,7 @@ fun NowPlayingDrawer(
         var releaseTargetOpen by remember { mutableStateOf(true) }
         var frozenSourceContainer by remember { mutableStateOf<MorphRect?>(null) }
         var frozenSourceArtwork by remember { mutableStateOf<Rect?>(null) }
+        var frozenSourceTitle by remember { mutableStateOf<Rect?>(null) }
 
         val resolveCurrentMiniContainer: () -> MorphRect = {
             miniContainerRect?.let { r ->
@@ -439,6 +445,7 @@ fun NowPlayingDrawer(
         val freezeTransitionSources: () -> Unit = {
             frozenSourceContainer = resolveCurrentMiniContainer()
             frozenSourceArtwork = miniArtworkRect
+            frozenSourceTitle = miniTitleRect
         }
 
         LaunchedEffect(isExternalDragging, externalDragOffsetPx, screenHeightPx) {
@@ -470,6 +477,7 @@ fun NowPlayingDrawer(
                 )
                 frozenSourceContainer = null
                 frozenSourceArtwork = null
+                frozenSourceTitle = null
             } else if (isRendered) {
                 if (frozenSourceContainer == null) freezeTransitionSources()
                 expandAnim.animateTo(
@@ -479,6 +487,7 @@ fun NowPlayingDrawer(
                 isRendered = false
                 frozenSourceContainer = null
                 frozenSourceArtwork = null
+                frozenSourceTitle = null
                 onExpandProgressChanged(0f)
             } else {
                 expandAnim.snapTo(0f)
@@ -490,6 +499,7 @@ fun NowPlayingDrawer(
 
         val activeSourceContainer = frozenSourceContainer ?: resolveCurrentMiniContainer()
         val activeSourceArtwork = frozenSourceArtwork ?: miniArtworkRect
+        val activeSourceTitle = frozenSourceTitle ?: miniTitleRect
 
         val sheetFrame = when {
             isClosingDrag -> meiloXClosingDragFrame(hostBounds = hostBounds, dragOffsetY = closingDragOffsetY)
@@ -547,6 +557,7 @@ fun NowPlayingDrawer(
                         isRendered = false
                         frozenSourceContainer = null
                         frozenSourceArtwork = null
+                        frozenSourceTitle = null
                         onExpandProgressChanged(0f)
                         onDismiss()
                     } else {
@@ -561,6 +572,7 @@ fun NowPlayingDrawer(
                         isReleasingFromDrag = false
                         frozenSourceContainer = null
                         frozenSourceArtwork = null
+                        frozenSourceTitle = null
                     }
                 }
             }
@@ -585,6 +597,12 @@ fun NowPlayingDrawer(
         val shellCornerDp = sheetFrame.container.cornerDp.dp
         val shellShape = RoundedCornerShape(shellCornerDp)
         var activeCoverLocalMorph by remember { mutableStateOf<MorphRect?>(null) }
+        var activeTitleLocalMorph by remember { mutableStateOf<MorphRect?>(null) }
+        var measuredTitleLocalMorph by remember { mutableStateOf<MorphRect?>(null) }
+        var activeTitleSp by remember { mutableFloatStateOf(22f) }
+        var activeTitleLineHeightSp by remember { mutableFloatStateOf(28f) }
+        var activeArtistSp by remember { mutableFloatStateOf(14f) }
+        var activeArtistLineHeightSp by remember { mutableFloatStateOf(20f) }
         val hideMorphArtwork = activeSourceArtwork != null && !isClosingDrag && sheetFrame.progress < 0.999f
         val updateCoverRect: (Rect, Float) -> Unit = { rect, corner ->
             // Ignore scaled bounds while the container shell is morphing to prevent size poisoning.
@@ -606,10 +624,18 @@ fun NowPlayingDrawer(
                 activeCoverLocalMorph = morph
             }
         }
+        val updateTitleMorphDirect: (MorphRect, Float, Float) -> Unit = { morph, tSp, aSp ->
+            if (morph.width > 1f && morph.height > 1f) {
+                activeTitleLocalMorph = morph
+                activeTitleSp = tSp
+                activeArtistSp = aSp
+            }
+        }
 
-        // Hoist shared-element cover geometry so Shell Layer 1 text can clear the expanding cover edge in lockstep.
+        // Hoist shared-element cover geometry so Shell Layer 1 and the Flying Title arc share one source of truth.
         val flyingArtworkRect = activeSourceArtwork
-        val flyingCover: MorphRect? = if (hideMorphArtwork && flyingArtworkRect != null) {
+        val flyingCover: MorphRect? = if (hideMorphArtwork) {
+            val nonNullArt = flyingArtworkRect
             val fallbackSizePx = if (isSplit) {
                 val leftW = if (windowInfo.isShortHeight) 0.46f else 0.44f
                 with(density) {
@@ -631,10 +657,10 @@ fun NowPlayingDrawer(
                 with(density) { 128.dp.toPx() }
             }
             val startCover = normalizeRootRectToLocal(
-                left = flyingArtworkRect.left,
-                top = flyingArtworkRect.top,
-                right = flyingArtworkRect.right,
-                bottom = flyingArtworkRect.bottom,
+                left = nonNullArt.left,
+                top = nonNullArt.top,
+                right = nonNullArt.right,
+                bottom = nonNullArt.bottom,
                 containerOriginX = drawerOriginInRoot.x,
                 containerOriginY = drawerOriginInRoot.y,
                 cornerDp = FluentTheme.shapes.controlRadius.value,
@@ -657,6 +683,19 @@ fun NowPlayingDrawer(
         } else {
             null
         }
+        val targetTitleMorph = if (activeTab == 0 && measuredTitleLocalMorph != null) {
+            measuredTitleLocalMorph
+        } else {
+            activeTitleLocalMorph
+        }
+        val useFlyingTitle = hideMorphArtwork &&
+            !isSplit &&
+            state.playerLayoutStyle == PlayerLayoutStyle.CLASSIC_FLUENT &&
+            activeTab == 0 &&
+            activeSourceTitle != null &&
+            targetTitleMorph != null &&
+            flyingCover != null &&
+            currentTrack != null
 
         CompositionLocalProvider(LocalOpenQualitySheet provides onOpenQuality) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -735,7 +774,7 @@ fun NowPlayingDrawer(
                                 // Artwork slot clears the expanding flying cover edge strictly so text never collides.
                                 Spacer(Modifier.width(coverClearanceDp).height(42.dp))
                                 Spacer(Modifier.width(10.dp))
-                                if (currentTrack != null && miniTextAlpha > 0.005f) {
+                                if (!useFlyingTitle && currentTrack != null && miniTextAlpha > 0.005f) {
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
@@ -1297,8 +1336,16 @@ fun NowPlayingDrawer(
                         val titleLineHeightSpFloat = 28f + (20f - 28f) * tabMorphClamped
                         val artistSizeSpFloat = 14f + (12f - 14f) * tabMorphClamped
                         val artistLineHeightSpFloat = 20f + (16f - 20f) * tabMorphClamped
-                        LaunchedEffect(visualCoverRect) {
+                        LaunchedEffect(visualCoverRect, metaLeftPx, metaTopPx, metaWidthPx, metaHeightPx, titleSizeSpFloat, titleLineHeightSpFloat, artistSizeSpFloat, artistLineHeightSpFloat) {
                             updateCoverMorphDirect(visualCoverRect)
+                            val fallbackTextTopPx = metaTopPx + with(density) { ((58f - 51f) * 0.5f).dp.toPx() }
+                            updateTitleMorphDirect(
+                                MorphRect(metaLeftPx, fallbackTextTopPx, metaWidthPx, with(density) { 51.dp.toPx() }, 0f),
+                                titleSizeSpFloat,
+                                artistSizeSpFloat,
+                            )
+                            activeTitleLineHeightSp = titleLineHeightSpFloat
+                            activeArtistLineHeightSp = artistLineHeightSpFloat
                         }
 
                         // Layer A: Always-mounted Lyrics surface (eliminates cold-inflate lag on Album ↔ Lyrics switch)
@@ -1559,6 +1606,24 @@ fun NowPlayingDrawer(
                                     titleScaleOverride = 1f,
                                     artistScaleOverride = 1f,
                                     albumSuffixAlpha = albumSuffixAlpha,
+                                    hideTextForMorph = useFlyingTitle,
+                                    onTitleTextBoundsChanged = { rect ->
+                                        if (rect.width > 1f && rect.height > 1f &&
+                                            sheetFrame.progress >= 0.995f &&
+                                            !isClosingDrag && !isReleasingFromDrag &&
+                                            tabMorphClamped < 0.01f
+                                        ) {
+                                            measuredTitleLocalMorph = normalizeRootRectToLocal(
+                                                left = rect.left,
+                                                top = rect.top,
+                                                right = rect.right,
+                                                bottom = rect.bottom,
+                                                containerOriginX = drawerOriginInRoot.x,
+                                                containerOriginY = drawerOriginInRoot.y,
+                                                cornerDp = 0f,
+                                            )
+                                        }
+                                    },
                                 )
                             }
                         }
@@ -1769,6 +1834,101 @@ fun NowPlayingDrawer(
                             }
                         }
                     }
+                }
+            }
+
+            // Single Flying Title + Artist moving on a two-stage collision-free arc inside the clipped shell
+            if (useFlyingTitle) {
+                val startTitleRect = activeSourceTitle
+                val endTitleRect = targetTitleMorph
+                val startTitle = normalizeRootRectToLocal(
+                    left = startTitleRect.left,
+                    top = startTitleRect.top,
+                    right = startTitleRect.right,
+                    bottom = startTitleRect.bottom,
+                    containerOriginX = drawerOriginInRoot.x,
+                    containerOriginY = drawerOriginInRoot.y,
+                    cornerDp = 0f,
+                )
+                val flyingTitle = meiloXFlyingTitleArcRect(
+                    startTitle = startTitle,
+                    endTitle = endTitleRect,
+                    flyingCover = flyingCover,
+                    startContainerTop = activeSourceContainer.top,
+                    endContainerTop = hostBounds.top,
+                    container = sheetFrame.container,
+                    horizontalGapPx = with(density) { 10.dp.toPx() },
+                    verticalGapPx = with(density) { 14.dp.toPx() },
+                    bottomPadPx = with(density) { 8.dp.toPx() },
+                    progress = expandProgress,
+                )
+                val scaleRaw = ((expandProgress - 0.30f) / 0.70f).coerceIn(0f, 1f)
+                val scaleEase = scaleRaw * scaleRaw * (3f - 2f * scaleRaw)
+                val safeTargetTitleSp = activeTitleSp.coerceAtLeast(14f)
+                val safeTargetTitleLhSp = activeTitleLineHeightSp.coerceAtLeast(20f)
+                val safeTargetArtistSp = activeArtistSp.coerceAtLeast(12f)
+                val safeTargetArtistLhSp = activeArtistLineHeightSp.coerceAtLeast(16f)
+                val curTitleSp = (14f + (safeTargetTitleSp - 14f) * scaleEase).sp
+                val curTitleLhSp = (20f + (safeTargetTitleLhSp - 20f) * scaleEase).sp
+                val curArtistSp = (12f + (safeTargetArtistSp - 12f) * scaleEase).sp
+                val curArtistLhSp = (16f + (safeTargetArtistLhSp - 16f) * scaleEase).sp
+                val titleWeight = lerpFontWeight(FontWeight.Medium, FontWeight.SemiBold, scaleEase)
+                val artistWeight = lerpFontWeight(FontWeight.Normal, FontWeight.SemiBold, scaleEase)
+                val tColor = lerp(miniTitleColor, Color.White, scaleEase)
+                val aColor = lerp(miniSubtitleColor, Color.White.copy(alpha = 0.78f), scaleEase)
+                val sourceSuffixAlpha = meiloXMiniTextAlpha(expandProgress)
+                val subtitleText = remember(
+                    currentTrack.displayArtist,
+                    state.lyricSourceLabel,
+                    aColor,
+                    sourceSuffixAlpha,
+                ) {
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = aColor)) {
+                            append(currentTrack.displayArtist)
+                        }
+                        if (sourceSuffixAlpha > 0.01f && state.lyricSourceLabel.isNotBlank()) {
+                            withStyle(SpanStyle(color = aColor.copy(alpha = aColor.alpha * sourceSuffixAlpha))) {
+                                append(" · ")
+                                append(state.lyricSourceLabel)
+                            }
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                (flyingTitle.left - sheetFrame.container.left).roundToInt(),
+                                (flyingTitle.top - sheetFrame.container.top).roundToInt(),
+                            )
+                        }
+                        .width(with(density) { flyingTitle.width.coerceAtLeast(48f).toDp() }),
+                    verticalArrangement = Arrangement.spacedBy((1f + 2f * scaleEase).dp),
+                ) {
+                    FluentText(
+                        text = currentTrack.displayTitle,
+                        style = FluentTheme.typography.bodyStrong.copy(
+                            fontSize = curTitleSp,
+                            lineHeight = curTitleLhSp,
+                            fontWeight = titleWeight,
+                            letterSpacing = (-0.3f * scaleEase).sp,
+                        ),
+                        color = tColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    FluentText(
+                        text = subtitleText,
+                        style = FluentTheme.typography.caption.copy(
+                            fontSize = curArtistSp,
+                            lineHeight = curArtistLhSp,
+                            fontWeight = artistWeight,
+                        ),
+                        color = aColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -2913,6 +3073,7 @@ private fun TrackMetaBlock(
     titleScaleOverride: Float = 1f,
     artistScaleOverride: Float = 1f,
     albumSuffixAlpha: Float = 1f,
+    hideTextForMorph: Boolean = false,
     onTitleTextBoundsChanged: ((Rect) -> Unit)? = null,
 ) {
     val currentTrack = state.queue.currentTrack
@@ -2948,7 +3109,8 @@ private fun TrackMetaBlock(
                 },
                 modifier = Modifier
                     .weight(1f)
-                    .onGloballyPositioned { coords -> onTitleTextBoundsChanged?.invoke(coords.boundsInRoot()) },
+                    .onGloballyPositioned { coords -> onTitleTextBoundsChanged?.invoke(coords.boundsInRoot()) }
+                    .graphicsLayer { alpha = if (hideTextForMorph) 0f else 1f },
                 label = "trackMetaSwap",
             ) { _ ->
                 Column(

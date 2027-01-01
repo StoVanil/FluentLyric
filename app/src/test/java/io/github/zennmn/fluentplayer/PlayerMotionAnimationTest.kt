@@ -8,8 +8,10 @@ import io.github.zennmn.fluentplayer.ui.components.MeiloXMotionConstants
 import io.github.zennmn.fluentplayer.ui.components.MorphRect
 import io.github.zennmn.fluentplayer.ui.components.MotionCurvePreset
 import io.github.zennmn.fluentplayer.ui.components.computeHeroCollapseDelta
+import io.github.zennmn.fluentplayer.ui.components.computeHeroConveyorStaggerMs
 import io.github.zennmn.fluentplayer.ui.components.computeHeroHeaderCollapseMetrics
 import io.github.zennmn.fluentplayer.ui.components.computeHeroTitleHandoff
+import io.github.zennmn.fluentplayer.ui.components.computeHeroTokenMotion
 import io.github.zennmn.fluentplayer.ui.components.computeXProfileHeaderMetrics
 import io.github.zennmn.fluentplayer.ui.components.fluentDrillTransition
 import io.github.zennmn.fluentplayer.ui.components.fluentTabSlideTransition
@@ -21,6 +23,7 @@ import io.github.zennmn.fluentplayer.ui.components.meiloXContainerRect
 import io.github.zennmn.fluentplayer.ui.components.meiloXContainerSyncedRect
 import io.github.zennmn.fluentplayer.ui.components.meiloXCoverBloomAlpha
 import io.github.zennmn.fluentplayer.ui.components.meiloXCoverPlaybackSpec
+import io.github.zennmn.fluentplayer.ui.components.meiloXFlyingTitleArcRect
 import io.github.zennmn.fluentplayer.ui.components.meiloXFullContentAlpha
 import io.github.zennmn.fluentplayer.ui.components.meiloXLyricMorphSpring
 import io.github.zennmn.fluentplayer.ui.components.meiloXLyricsAlpha
@@ -416,5 +419,84 @@ class PlayerMotionAnimationTest {
         assertTrue(b30 > 0f && b60 > b30 && b60 < 1f)
         assertEquals(1f, meiloXLyricsCardBackdropAlpha(0.92f), 1e-4f)
         assertEquals(1f, meiloXLyricsCardBackdropAlpha(1f), 1e-4f)
+    }
+
+    @Test
+    fun meiloXFlyingTitleArcNeverCollidesWithCoverOrOverflowsShell() {
+        val miniContainer = MorphRect(left = 24f, top = 1800f, width = 952f, height = 136f, cornerDp = 8f)
+        val host = MorphRect(left = 0f, top = 0f, width = 1000f, height = 2000f, cornerDp = 0f)
+        val startCover = MorphRect(left = 44f, top = 1826f, width = 84f, height = 84f, cornerDp = 4f)
+        val endCover = MorphRect(left = 100f, top = 320f, width = 800f, height = 800f, cornerDp = 12f)
+        val startTitle = MorphRect(left = 148f, top = 1832f, width = 620f, height = 74f, cornerDp = 0f)
+        val endTitle = MorphRect(left = 48f, top = 1164f, width = 760f, height = 102f, cornerDp = 0f)
+        val hGap = 20f
+        val vGap = 28f
+        val bottomPad = 16f
+
+        val samples = listOf(0f, 0.02f, 0.05f, 0.10f, 0.15f, 0.20f, 0.30f, 0.45f, 0.60f, 0.80f, 1f)
+        for (p in samples) {
+            val container = meiloXContainerRect(miniContainer, host, p)
+            val cover = meiloXContainerSyncedRect(startCover, endCover, miniContainer.top, host.top, container.top, p)
+            val title = meiloXFlyingTitleArcRect(
+                startTitle = startTitle,
+                endTitle = endTitle,
+                flyingCover = cover,
+                startContainerTop = miniContainer.top,
+                endContainerTop = host.top,
+                container = container,
+                horizontalGapPx = hGap,
+                verticalGapPx = vGap,
+                bottomPadPx = bottomPad,
+                progress = p,
+            )
+            if (p == 0f) {
+                assertEquals(startTitle.left, title.left, 1e-3f)
+                assertEquals(startTitle.top, title.top, 1e-3f)
+                assertEquals(startTitle.width, title.width, 1e-3f)
+            }
+            if (p == 1f) {
+                assertEquals(endTitle.left, title.left, 1e-3f)
+                assertEquals(endTitle.top, title.top, 1e-3f)
+                assertEquals(endTitle.width, title.width, 1e-3f)
+            }
+            val clearedHorizontally = title.left >= cover.left + cover.width - 0.5f
+            val clearedVertically = title.top >= cover.top + cover.height - 0.5f
+            assertTrue(
+                "Title collided with cover at p=$p: title=$title cover=$cover",
+                clearedHorizontally || clearedVertically,
+            )
+            assertTrue(
+                "Title overflowed shell bottom at p=$p: titleBottom=${title.top + title.height} shellBottom=${container.top + container.height}",
+                title.top + title.height <= container.top + container.height + 0.5f,
+            )
+        }
+    }
+
+    @Test
+    fun heroConveyorStaggerAndTokenMotionFollowSpec() {
+        // Forward stagger: left exits -> center->left -> right->center -> new right enters
+        assertEquals(0L, computeHeroConveyorStaggerMs(fromSlot = -1, toSlot = -2, forward = true))
+        assertEquals(55L, computeHeroConveyorStaggerMs(fromSlot = 0, toSlot = -1, forward = true))
+        assertEquals(110L, computeHeroConveyorStaggerMs(fromSlot = 1, toSlot = 0, forward = true))
+        assertEquals(165L, computeHeroConveyorStaggerMs(fromSlot = 2, toSlot = 1, forward = true))
+
+        // Backward stagger mirrors forward sequence
+        assertEquals(0L, computeHeroConveyorStaggerMs(fromSlot = 1, toSlot = 2, forward = false))
+        assertEquals(55L, computeHeroConveyorStaggerMs(fromSlot = 0, toSlot = 1, forward = false))
+        assertEquals(110L, computeHeroConveyorStaggerMs(fromSlot = -1, toSlot = 0, forward = false))
+        assertEquals(165L, computeHeroConveyorStaggerMs(fromSlot = -2, toSlot = -1, forward = false))
+
+        // Per-token discrete float & brightness curve
+        val (lift0, alpha0) = computeHeroTokenMotion(mediaMs = 950.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
+        assertEquals(0f, lift0, 1e-4f)
+        assertEquals(0.54f, alpha0, 1e-4f)
+
+        val (liftMid, alphaMid) = computeHeroTokenMotion(mediaMs = 1100.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
+        assertTrue(liftMid < 0f && liftMid > -3.2f)
+        assertTrue(alphaMid > 0.54f && alphaMid < 1f)
+
+        val (liftEnd, alphaEnd) = computeHeroTokenMotion(mediaMs = 1250.0, tokenBeginMs = 1000L, tokenEndMs = 1200L)
+        assertEquals(-3.2f, liftEnd, 1e-4f)
+        assertEquals(1f, alphaEnd, 1e-4f)
     }
 }

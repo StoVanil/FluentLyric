@@ -1,6 +1,7 @@
 package io.github.zennmn.fluentplayer.ui.components
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -63,10 +64,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,9 +109,13 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import io.github.zennmn.fluentplayer.PlayerUiState
 import io.github.zennmn.fluentplayer.ui.theme.FluentIcons
 import io.github.zennmn.fluentplayer.ui.theme.FluentTheme
+import io.github.zennmn.lyrickt.LyricLine
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class HeroBannerMode(val label: String, val desc: String) {
@@ -154,13 +163,158 @@ val DefaultHeroRibbonQuotes = listOf(
     "于无声处听见回响",
 )
 
+data class HeroLyricToken(
+    val text: String,
+    val beginMs: Long,
+    val endMs: Long,
+)
+
 data class LiveHeroLyric(
     val prev: String = "",
     val current: String = "",
     val next: String = "",
     val progress: Float = 0f,
     val lineIndex: Int = -1,
+    val lineBeginMs: Long = 0L,
+    val lineEndMs: Long = 0L,
+    val tokens: List<HeroLyricToken> = emptyList(),
+    val anchorPositionMs: Long = 0L,
+    val anchorUptimeMs: Long = 0L,
+    val isPlaying: Boolean = false,
+    val playbackSpeed: Float = 1f,
 )
+
+/**
+ * Computes discrete per-char / per-word hero float & brightness motion from live VSync media time.
+ * Returns `(liftDp, alpha)` where `liftDp <= 0` floats upward smoothly.
+ */
+fun computeHeroTokenMotion(
+    mediaMs: Double,
+    tokenBeginMs: Long,
+    tokenEndMs: Long,
+): Pair<Float, Float> {
+    val riseMs = (tokenEndMs - tokenBeginMs).toDouble().coerceIn(120.0, 260.0)
+    val p = ((mediaMs - tokenBeginMs) / riseMs).toFloat().coerceIn(0f, 1f)
+    val ease = p * p * (3f - 2f * p)
+    val liftDp = -3.2f * ease
+    val alpha = 0.54f + 0.46f * ease
+    return liftDp to alpha
+}
+
+/**
+ * Staggered conveyor timing when advancing hero lyric pills one slot at a time:
+ * old left exits first (0ms), center->left follows (55ms), right->center rolls in (110ms),
+ * and the new right pill enters last (165ms). Mirrored when stepping backward.
+ */
+fun computeHeroConveyorStaggerMs(
+    fromSlot: Int,
+    toSlot: Int,
+    forward: Boolean,
+): Long = if (forward) {
+    when {
+        fromSlot == -1 && toSlot == -2 -> 0L
+        fromSlot == 0 && toSlot == -1 -> 55L
+        fromSlot == 1 && toSlot == 0 -> 110L
+        fromSlot == 2 && toSlot == 1 -> 165L
+        else -> 0L
+    }
+} else {
+    when {
+        fromSlot == 1 && toSlot == 2 -> 0L
+        fromSlot == 0 && toSlot == 1 -> 55L
+        fromSlot == -1 && toSlot == 0 -> 110L
+        fromSlot == -2 && toSlot == -1 -> 165L
+        else -> 0L
+    }
+}
+
+/**
+ * Builds per-character (CJK) / per-word (English) timed tokens for the hero ribbon lyric pill.
+ */
+fun buildHeroLyricTokens(line: LyricLine): List<HeroLyricToken> {
+    val rawTokens = line.main.tokens.filter { it.text.isNotEmpty() }
+    val hasTimed = rawTokens.any { it.isTimed }
+    if (hasTimed) {
+        val result = ArrayList<HeroLyricToken>()
+        for (tok in rawTokens) {
+            val begin = tok.begin
+            val end = maxOf(tok.end, begin + 120L)
+            val pieceText = tok.text + if (tok.spaceAfter) " " else ""
+            val units = splitLyricRibbonTokens(pieceText)
+            if (units.size <= 1) {
+                result.add(HeroLyricToken(pieceText, begin, end))
+            } else {
+                val totalLen = units.sumOf { it.length.coerceAtLeast(1) }.toDouble().coerceAtLeast(1.0)
+                val span = (end - begin).coerceAtLeast(1L).toDouble()
+                var cursor = 0.0
+                for (u in units) {
+                    val w = u.length.coerceAtLeast(1) / totalLen
+                    val dur = (span * w).coerceAtLeast(1.0)
+                    val uBegin = (begin + cursor).toLong()
+                    val uEnd = (begin + cursor + dur).toLong().coerceAtLeast(uBegin + 1L)
+                    result.add(HeroLyricToken(u, uBegin, uEnd))
+                    cursor += dur
+                }
+            }
+        }
+        if (result.isNotEmpty()) return result
+    }
+    val fallbackUnits = splitLyricRibbonTokens(line.main.text)
+    val start = line.begin
+    val span = (line.end - line.begin).coerceAtLeast(400L).toDouble()
+    val totalLen = fallbackUnits.sumOf { it.length.coerceAtLeast(1) }.toDouble().coerceAtLeast(1.0)
+    var cursor = 0.0
+    return fallbackUnits.map { u ->
+        val w = u.length.coerceAtLeast(1) / totalLen
+        val dur = (span * w).coerceAtLeast(1.0)
+        val uBegin = (start + cursor).toLong()
+        val uEnd = (start + cursor + dur).toLong().coerceAtLeast(uBegin + 1L)
+        cursor += dur
+        HeroLyricToken(u, uBegin, uEnd)
+    }
+}
+
+/**
+ * Shared live lyric anchor builder for hero title bars (`NeteaseScreen` & `SettingsScreen`).
+ * Provides line metadata plus a monotonic uptime anchor so `FluentRibbonHeroArtwork` can run
+ * its own zero-recomposition 60/120fps `withFrameNanos` clock inside `graphicsLayer`.
+ */
+@Composable
+fun rememberLiveHeroLyric(
+    state: PlayerUiState,
+    enabled: Boolean = true,
+): LiveHeroLyric? {
+    if (!enabled) return null
+    val lines = state.preparedLyric?.lyricDocument?.lines.orEmpty()
+    if (lines.isEmpty()) return null
+    val prog = rememberPlaybackProgress(state.positionMs, state.durationMs)
+    val posMs = prog.positionMs + state.lyricOffsetMs
+    val idx = lines.indexOfLast { it.begin <= posMs }.coerceAtLeast(0)
+    val cur = lines.getOrNull(idx) ?: return null
+    if (cur.main.text.isBlank()) return null
+    val span = (cur.end - cur.begin).coerceAtLeast(400L)
+    val frac = ((posMs - cur.begin).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+    val tokens = remember(cur.begin, cur.end, cur.main.text, cur.main.tokens) {
+        buildHeroLyricTokens(cur)
+    }
+    val anchorUptimeMs = remember(posMs, state.isPlaying, state.playbackSpeed, idx) {
+        SystemClock.uptimeMillis()
+    }
+    return LiveHeroLyric(
+        prev = lines.getOrNull(idx - 1)?.main?.text.orEmpty(),
+        current = cur.main.text,
+        next = lines.getOrNull(idx + 1)?.main?.text.orEmpty(),
+        progress = frac,
+        lineIndex = idx,
+        lineBeginMs = cur.begin,
+        lineEndMs = cur.end,
+        tokens = tokens,
+        anchorPositionMs = posMs,
+        anchorUptimeMs = anchorUptimeMs,
+        isPlaying = state.isPlaying,
+        playbackSpeed = state.playbackSpeed,
+    )
+}
 
 /**
  * ClassIsland / WinUI 3 app title bar for mobile:
@@ -439,18 +593,149 @@ fun FluentRibbonHeroArtwork(
             }
         }
 
-        // Three-slot frosted lyric / quote capsules aligned along the tilted ribbon track:
-        // Slot 1 (left): previous lyric | Slot 2 (center): current lyric + per-word float | Slot 3 (right): next lyric
-        // Changing lineIndex scrolls the entire 3-slot strip smoothly along the track direction.
-        val stripKey = remember(prevPill, centerText, nextPill, hasLiveLyric, liveLyric?.lineIndex) {
-            HeroLyricStripState(
-                lineIndex = liveLyric?.lineIndex ?: -1,
-                prev = prevPill,
-                current = centerText,
-                next = nextPill,
-                isLive = hasLiveLyric,
+        // Three-slot frosted lyric / quote conveyor aligned along the tilted ribbon track:
+        // Preserves each pill's identity and staggers transitions one by one (0 -> 55 -> 110 -> 165ms)
+        // while animating the active center pill's tokens on a zero-recomposition VSync graphicsLayer clock.
+        val clockMediaMs = remember {
+            mutableDoubleStateOf(
+                liveLyric?.anchorPositionMs?.toDouble() ?: 0.0,
             )
         }
+        LaunchedEffect(
+            liveLyric?.isPlaying,
+            liveLyric?.playbackSpeed,
+            liveLyric?.anchorPositionMs,
+            liveLyric?.anchorUptimeMs,
+            liveLyric?.lineIndex,
+            liveLyric?.lineBeginMs,
+            liveLyric?.lineEndMs,
+        ) {
+            val l = liveLyric ?: return@LaunchedEffect
+            val speed = l.playbackSpeed.coerceAtLeast(0.1f).toDouble()
+            val maxLineMs = (l.lineEndMs + 1500L).toDouble().coerceAtLeast(l.anchorPositionMs.toDouble() + 1500.0)
+            clockMediaMs.doubleValue = l.anchorPositionMs.toDouble()
+            if (l.isPlaying && l.tokens.isNotEmpty()) {
+                while (true) {
+                    withFrameNanos {
+                        val elapsed = (SystemClock.uptimeMillis() - l.anchorUptimeMs).coerceAtLeast(0L)
+                        clockMediaMs.doubleValue = (l.anchorPositionMs.toDouble() + elapsed * speed).coerceAtMost(maxLineMs)
+                    }
+                }
+            }
+        }
+
+        val conveyorItems = remember { mutableStateListOf<HeroConveyorItem>() }
+        val lastLineIndex = remember { mutableStateOf<Int?>(null) }
+        val lastIsLive = remember { mutableStateOf<Boolean?>(null) }
+        val effectiveTokens = remember(centerText, liveLyric?.lineIndex, liveLyric?.tokens) {
+            if (!hasLiveLyric) {
+                emptyList()
+            } else if (!liveLyric?.tokens.isNullOrEmpty()) {
+                liveLyric.tokens
+            } else {
+                val baseStart = liveLyric?.lineBeginMs ?: 0L
+                val baseEnd = liveLyric?.lineEndMs?.takeIf { it > baseStart } ?: (baseStart + 2400L)
+                val units = splitLyricRibbonTokens(centerText)
+                val span = (baseEnd - baseStart).toDouble().coerceAtLeast(400.0)
+                var cursor = 0.0
+                val totalLen = units.sumOf { it.length.coerceAtLeast(1) }.toDouble().coerceAtLeast(1.0)
+                units.map { u ->
+                    val dur = span * (u.length.coerceAtLeast(1) / totalLen)
+                    val s = (baseStart + cursor).toLong()
+                    val e = (baseStart + cursor + dur).toLong().coerceAtLeast(s + 1L)
+                    cursor += dur
+                    HeroLyricToken(u, s, e)
+                }
+            }
+        }
+
+        LaunchedEffect(hasLiveLyric, liveLyric?.lineIndex, prevPill, centerText, nextPill, effectiveTokens) {
+            val idx = liveLyric?.lineIndex ?: -1
+            val prevMode = lastIsLive.value
+            val prevIdx = lastLineIndex.value
+            if (!hasLiveLyric) {
+                if (prevMode != false || conveyorItems.isEmpty()) {
+                    conveyorItems.clear()
+                    conveyorItems.add(HeroConveyorItem("quote_prev", -1, prevPill, false, -1, -1, 0L, false, emptyList()))
+                    conveyorItems.add(HeroConveyorItem("quote_center", 0, centerText, false, 0, 0, 0L, false, emptyList()))
+                    conveyorItems.add(HeroConveyorItem("quote_next", 1, nextPill, false, 1, 1, 0L, false, emptyList()))
+                    lastIsLive.value = false
+                    lastLineIndex.value = -1
+                }
+                return@LaunchedEffect
+            }
+
+            if (prevMode != true || prevIdx == null || conveyorItems.isEmpty() || abs(idx - prevIdx) != 1) {
+                conveyorItems.clear()
+                conveyorItems.add(HeroConveyorItem("live_${idx - 1}", idx - 1, prevPill, true, -1, -1, 0L, false, emptyList()))
+                conveyorItems.add(HeroConveyorItem("live_$idx", idx, centerText, true, 0, 0, 0L, false, effectiveTokens))
+                conveyorItems.add(HeroConveyorItem("live_${idx + 1}", idx + 1, nextPill, true, 1, 1, 0L, false, emptyList()))
+            } else {
+                val forward = idx > prevIdx
+                val updated = conveyorItems.mapNotNull { item ->
+                    if (item.isExiting) {
+                        item
+                    } else {
+                        val nextSlot = if (forward) item.targetSlot - 1 else item.targetSlot + 1
+                        val exiting = nextSlot < -1 || nextSlot > 1
+                        val stagger = computeHeroConveyorStaggerMs(item.targetSlot, nextSlot, forward)
+                        val newTokens = if (nextSlot == 0) effectiveTokens else if (item.targetSlot == 0) item.tokens else emptyList()
+                        item.copy(
+                            targetSlot = nextSlot,
+                            staggerMs = stagger,
+                            isExiting = exiting,
+                            tokens = newTokens,
+                        )
+                    }
+                }.toMutableList()
+                val incomingSlot = if (forward) 1 else -1
+                val incomingStart = if (forward) 2 else -2
+                val incomingLine = if (forward) idx + 1 else idx - 1
+                val incomingText = if (forward) nextPill else prevPill
+                val incomingId = "live_$incomingLine"
+                if (updated.none { it.id == incomingId }) {
+                    updated.add(
+                        HeroConveyorItem(
+                            id = incomingId,
+                            lineIndex = incomingLine,
+                            text = incomingText,
+                            isLive = true,
+                            targetSlot = incomingSlot,
+                            initialSlot = incomingStart,
+                            staggerMs = computeHeroConveyorStaggerMs(incomingStart, incomingSlot, forward),
+                            isExiting = false,
+                            tokens = emptyList(),
+                        ),
+                    )
+                }
+                conveyorItems.clear()
+                conveyorItems.addAll(updated)
+            }
+            lastIsLive.value = true
+            lastLineIndex.value = idx
+        }
+
+        val slotAnims = remember { mutableMapOf<String, Animatable<Float, *>>() }
+        val activeIds = conveyorItems.map { it.id }.toSet()
+        slotAnims.keys.retainAll(activeIds)
+        val liveAnims = conveyorItems.map { item ->
+            key(item.id) {
+                val anim = slotAnims.getOrPut(item.id) { Animatable(item.initialSlot.toFloat()) }
+                LaunchedEffect(item.targetSlot, item.staggerMs, item.isExiting) {
+                    if (item.staggerMs > 0L) delay(item.staggerMs)
+                    anim.animateTo(
+                        targetValue = item.targetSlot.toFloat(),
+                        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+                    )
+                    if (item.isExiting) {
+                        conveyorItems.removeAll { it.id == item.id }
+                        slotAnims.remove(item.id)
+                    }
+                }
+                item to anim
+            }
+        }
+
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -459,136 +744,127 @@ fun FluentRibbonHeroArtwork(
                 .graphicsLayer { rotationZ = -11f },
             contentAlignment = Alignment.Center,
         ) {
-            AnimatedContent(
-                targetState = stripKey,
-                transitionSpec = {
-                    val forward = targetState.lineIndex >= initialState.lineIndex
-                    val enterShift = { full: Int -> if (forward) full else -full }
-                    val exitShift = { full: Int -> if (forward) -full else full }
-                    (fadeIn(tween(300, easing = FastOutSlowInEasing)) + slideInHorizontally(tween(360, easing = FastOutSlowInEasing), enterShift)) togetherWith
-                        (fadeOut(tween(220, easing = FastOutSlowInEasing)) + slideOutHorizontally(tween(320, easing = FastOutSlowInEasing), exitShift)) using
-                        SizeTransform(clip = false)
-                },
-                label = "heroThreeSlotLyricScroll",
-            ) { strip ->
-                Layout(
-                    content = {
-                        // Slot 0 (left): Previous lyric — extends freely beyond left screen edge
+            Layout(
+                content = {
+                    liveAnims.forEach { (item, anim) ->
+                        val isCenterTarget = item.targetSlot == 0
+                        val hasTokens = item.isLive && isCenterTarget && item.tokens.isNotEmpty()
                         Box(
                             modifier = Modifier
-                                .widthIn(max = 210.dp)
-                                .clip(CircleShape)
-                                .background(accentColor.copy(alpha = if (strip.isLive) 0.30f else 0.50f), CircleShape)
-                                .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            FluentText(
-                                text = strip.prev.ifBlank { if (strip.isLive) "···" else fallbackQuotes[0] },
-                                style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
-                                color = Color.White.copy(alpha = if (strip.isLive) 0.60f else 0.90f),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        // Slot 1 (center): Current lyric — strictly centered regardless of sibling widths
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = 240.dp)
+                                .widthIn(max = if (isCenterTarget) 244.dp else 210.dp)
+                                .graphicsLayer {
+                                    val s = anim.value
+                                    val edgeAlpha = (1f - ((abs(s) - 1f).coerceAtLeast(0f))).coerceIn(0f, 1f)
+                                    val focus = (1f - abs(s)).coerceIn(0f, 1f)
+                                    alpha = edgeAlpha
+                                    val sc = 0.94f + 0.08f * focus
+                                    scaleX = sc
+                                    scaleY = sc
+                                }
                                 .clip(CircleShape)
                                 .background(
-                                    if (strip.isLive) {
-                                        Brush.horizontalGradient(
+                                    when {
+                                        !item.isLive && isCenterTarget -> Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.16f)))
+                                        !item.isLive && item.targetSlot < 0 -> Brush.horizontalGradient(listOf(accentColor.copy(alpha = 0.50f), accentColor.copy(alpha = 0.50f)))
+                                        !item.isLive -> Brush.horizontalGradient(listOf(accentLight.copy(alpha = 0.42f), accentLight.copy(alpha = 0.42f)))
+                                        isCenterTarget -> Brush.horizontalGradient(
                                             listOf(
                                                 accentColor.copy(alpha = 0.62f),
                                                 Color.White.copy(alpha = 0.24f),
                                                 accentLight.copy(alpha = 0.50f),
                                             ),
                                         )
-                                    } else {
-                                        Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.16f)))
+                                        item.targetSlot < 0 -> Brush.horizontalGradient(listOf(accentColor.copy(alpha = 0.30f), accentColor.copy(alpha = 0.30f)))
+                                        else -> Brush.horizontalGradient(listOf(accentLight.copy(alpha = 0.24f), accentLight.copy(alpha = 0.24f)))
                                     },
                                     CircleShape,
                                 )
-                                .border(0.9.dp, Color.White.copy(alpha = if (strip.isLive) 0.44f else 0.26f), CircleShape)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                .border(
+                                    width = if (isCenterTarget) 0.9.dp else 0.75.dp,
+                                    color = Color.White.copy(alpha = if (item.isLive && isCenterTarget) 0.44f else if (isCenterTarget) 0.26f else 0.18f),
+                                    shape = CircleShape,
+                                )
+                                .padding(
+                                    horizontal = if (isCenterTarget) 12.dp else 10.dp,
+                                    vertical = if (isCenterTarget) 6.dp else 5.dp,
+                                ),
                         ) {
-                            if (strip.isLive) {
-                                val tokens = remember(strip.current) { splitLyricRibbonTokens(strip.current) }
+                            if (hasTokens) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    val total = tokens.size.coerceAtLeast(1)
-                                    tokens.forEachIndexed { idx, token ->
-                                        val startF = idx.toFloat() / total.toFloat()
-                                        val endF = (idx + 1).toFloat() / total.toFloat()
-                                        val local = ((wordProgress - startF) / (endF - startF).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
-                                        val liftPx = -3.0f * local * (1f - 0.15f * local)
-                                        val alpha = 0.60f + 0.40f * local
+                                    val fallbackTotal = item.tokens.size.coerceAtLeast(1)
+                                    val legacyProg = wordProgress
+                                    item.tokens.forEachIndexed { tokenIdx, token ->
                                         FluentText(
-                                            text = token,
+                                            text = token.text,
                                             style = FluentTheme.typography.badge.copy(
                                                 fontSize = 11.sp,
-                                                fontWeight = if (local > 0.2f) FontWeight.SemiBold else FontWeight.Medium,
+                                                fontWeight = FontWeight.SemiBold,
                                             ),
-                                            color = Color.White.copy(alpha = alpha),
+                                            color = Color.White,
                                             maxLines = 1,
                                             softWrap = false,
                                             modifier = Modifier.graphicsLayer {
-                                                translationY = liftPx.dp.toPx()
+                                                // Read VSync clock strictly inside graphicsLayer for zero recompositions.
+                                                val (liftDp, tokenAlpha) = if (liveLyric != null && liveLyric.tokens.isNotEmpty()) {
+                                                    computeHeroTokenMotion(clockMediaMs.doubleValue, token.beginMs, token.endMs)
+                                                } else {
+                                                    val startF = tokenIdx.toFloat() / fallbackTotal
+                                                    val endF = (tokenIdx + 1).toFloat() / fallbackTotal
+                                                    val local = ((legacyProg - startF) / (endF - startF).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+                                                    val ease = local * local * (3f - 2f * local)
+                                                    (-3.2f * ease) to (0.54f + 0.46f * ease)
+                                                }
+                                                translationY = liftDp.dp.toPx()
+                                                alpha = tokenAlpha
                                             },
                                         )
                                     }
                                 }
                             } else {
                                 FluentText(
-                                    text = strip.current,
-                                    style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
-                                    color = Color.White.copy(alpha = 0.94f),
+                                    text = item.text.ifBlank { if (item.isLive) "···" else fallbackQuotes.getOrElse(1) { "" } },
+                                    style = FluentTheme.typography.badge.copy(
+                                        fontSize = if (isCenterTarget) 11.sp else 10.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    ),
+                                    color = Color.White.copy(alpha = if (!item.isLive) 0.92f else if (isCenterTarget) 0.92f else 0.58f),
                                     maxLines = 1,
                                     softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
-
-                        // Slot 2 (right): Next lyric — extends freely beyond right screen edge
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = 210.dp)
-                                .clip(CircleShape)
-                                .background(accentLight.copy(alpha = if (strip.isLive) 0.24f else 0.42f), CircleShape)
-                                .border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            FluentText(
-                                text = strip.next.ifBlank { if (strip.isLive) "···" else fallbackQuotes[2] },
-                                style = FluentTheme.typography.badge.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
-                                color = Color.White.copy(alpha = if (strip.isLive) 0.56f else 0.90f),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                    }
+                },
+            ) { measurables, constraints ->
+                val unbounded = Constraints(
+                    minWidth = 0,
+                    maxWidth = Constraints.Infinity,
+                    minHeight = 0,
+                    maxHeight = constraints.maxHeight,
+                )
+                val placeables = measurables.map { it.measure(unbounded) }
+                val gapPx = 12.dp.roundToPx()
+                val offscreenPadPx = 72.dp.toPx()
+                val viewportW = if (constraints.hasBoundedWidth) constraints.maxWidth else 360.dp.roundToPx()
+                val layoutH = (placeables.maxOfOrNull { it.height } ?: 32.dp.roundToPx()).coerceAtLeast(24.dp.roundToPx())
+                val centerIdx = liveAnims.indexOfFirst { it.first.targetSlot == 0 }
+                val centerW = if (centerIdx >= 0) placeables[centerIdx].width else 180.dp.roundToPx()
+                layout(viewportW, layoutH) {
+                    placeables.forEachIndexed { idx, placeable ->
+                        val s = liveAnims[idx].second.value.coerceIn(-2f, 2f)
+                        val x0 = (viewportW - placeable.width) * 0.5f
+                        val xNeg1 = (viewportW - centerW) * 0.5f - gapPx - placeable.width
+                        val xPos1 = (viewportW + centerW) * 0.5f + gapPx
+                        val xNeg2 = xNeg1 - placeable.width - gapPx - offscreenPadPx
+                        val xPos2 = xPos1 + placeable.width + gapPx + offscreenPadPx
+                        val x = when {
+                            s <= -1f -> xNeg1 + (xNeg2 - xNeg1) * (-1f - s)
+                            s < 0f -> x0 + (xNeg1 - x0) * (-s)
+                            s <= 1f -> x0 + (xPos1 - x0) * s
+                            else -> xPos1 + (xPos2 - xPos1) * (s - 1f)
                         }
-                    },
-                ) { measurables, constraints ->
-                    val unbounded = Constraints(
-                        minWidth = 0,
-                        maxWidth = Constraints.Infinity,
-                        minHeight = 0,
-                        maxHeight = constraints.maxHeight,
-                    )
-                    val prevPlaceable = measurables[0].measure(unbounded)
-                    val centerPlaceable = measurables[1].measure(unbounded)
-                    val nextPlaceable = measurables[2].measure(unbounded)
-                    val gapPx = 10.dp.roundToPx()
-                    val viewportW = if (constraints.hasBoundedWidth) constraints.maxWidth else (prevPlaceable.width + centerPlaceable.width + nextPlaceable.width + gapPx * 2)
-                    val layoutH = maxOf(prevPlaceable.height, centerPlaceable.height, nextPlaceable.height)
-                    val centerX = (viewportW - centerPlaceable.width) / 2
-                    val prevX = centerX - gapPx - prevPlaceable.width
-                    val nextX = centerX + centerPlaceable.width + gapPx
-                    layout(viewportW, layoutH) {
-                        prevPlaceable.placeRelative(prevX, (layoutH - prevPlaceable.height) / 2)
-                        centerPlaceable.placeRelative(centerX, (layoutH - centerPlaceable.height) / 2)
-                        nextPlaceable.placeRelative(nextX, (layoutH - nextPlaceable.height) / 2)
+                        placeable.placeRelative(x.roundToInt(), (layoutH - placeable.height) / 2)
                     }
                 }
             }
@@ -596,12 +872,16 @@ fun FluentRibbonHeroArtwork(
     }
 }
 
-private data class HeroLyricStripState(
+private data class HeroConveyorItem(
+    val id: String,
     val lineIndex: Int,
-    val prev: String,
-    val current: String,
-    val next: String,
+    val text: String,
     val isLive: Boolean,
+    val targetSlot: Int,
+    val initialSlot: Int,
+    val staggerMs: Long,
+    val isExiting: Boolean,
+    val tokens: List<HeroLyricToken>,
 )
 
 private fun splitLyricRibbonTokens(line: String): List<String> {

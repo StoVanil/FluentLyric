@@ -86,6 +86,7 @@ import io.github.zennmn.fluentplayer.ui.components.FluentCollapsingHeroHeader
 import io.github.zennmn.fluentplayer.ui.components.FluentIcon
 import io.github.zennmn.fluentplayer.ui.components.FluentInlineArchiveUndoCard
 import io.github.zennmn.fluentplayer.ui.components.LiveHeroLyric
+import io.github.zennmn.fluentplayer.ui.components.rememberLiveHeroLyric
 import io.github.zennmn.fluentplayer.ui.components.rememberPlaybackProgress
 import io.github.zennmn.fluentplayer.ui.components.FluentPivotTabs
 import io.github.zennmn.fluentplayer.ui.components.FluentStandardButton
@@ -926,29 +927,7 @@ fun NeteaseScreen(
                     hazeState = ncmHazeState,
                     acrylicEnabled = false,
                     bannerBrandSubtitle = null,
-                    liveLyric = run {
-                        val song = state.preparedLyric?.lyricDocument
-                        val lines = song?.lines.orEmpty()
-                        if (lines.isEmpty()) null
-                        else {
-                            val prog = rememberPlaybackProgress(state.positionMs, state.durationMs)
-                            val posMs = prog.positionMs + state.lyricOffsetMs
-                            val idx = lines.indexOfLast { it.begin <= posMs }.coerceAtLeast(0)
-                            val cur = lines.getOrNull(idx)
-                            if (cur == null || cur.main.text.isBlank()) null
-                            else {
-                                val span = (cur.end - cur.begin).coerceAtLeast(400L)
-                                val frac = ((posMs - cur.begin).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-                                LiveHeroLyric(
-                                    prev = lines.getOrNull(idx - 1)?.main?.text.orEmpty(),
-                                    current = cur.main.text,
-                                    next = lines.getOrNull(idx + 1)?.main?.text.orEmpty(),
-                                    progress = frac,
-                                    lineIndex = idx,
-                                )
-                            }
-                        }
-                    },
+                    liveLyric = rememberLiveHeroLyric(state, enabled = true),
                     heroOverlayContent = if (subTab == 0 && !inDetail && state.homeLayoutConfig.showStatsBanner) {
                         {
                             val stats = state.listeningStats

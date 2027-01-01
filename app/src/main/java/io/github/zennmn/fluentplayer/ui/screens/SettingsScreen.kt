@@ -113,6 +113,7 @@ import io.github.zennmn.fluentplayer.ui.components.FluentToggleSwitch
 import io.github.zennmn.fluentplayer.ui.components.FluentWinUiToggleSwitch
 import io.github.zennmn.fluentplayer.ui.components.HeroBannerMode
 import io.github.zennmn.fluentplayer.ui.components.LiveHeroLyric
+import io.github.zennmn.fluentplayer.ui.components.rememberLiveHeroLyric
 import io.github.zennmn.fluentplayer.ui.components.LocalMotionCurvePreset
 import io.github.zennmn.fluentplayer.ui.components.rememberPlaybackProgress
 import io.github.zennmn.fluentplayer.ui.components.MotionCurvePreset
@@ -305,27 +306,7 @@ fun SettingsScreen(
             heroEnabled = showSettingsHero,
             bannerMode = state.heroBannerMode,
             bannerBitmap = heroBannerBitmap,
-            liveLyric = if (showSettingsHero) {
-                val lines = state.preparedLyric?.lyricDocument?.lines.orEmpty()
-                if (lines.isEmpty()) null
-                else {
-                    val posMs = rememberPlaybackProgress(state.positionMs, state.durationMs).positionMs + state.lyricOffsetMs
-                    val idx = lines.indexOfLast { it.begin <= posMs }.coerceAtLeast(0)
-                    val cur = lines.getOrNull(idx)
-                    if (cur == null || cur.main.text.isBlank()) null
-                    else {
-                        val span = (cur.end - cur.begin).coerceAtLeast(400L)
-                        val frac = ((posMs - cur.begin).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-                        LiveHeroLyric(
-                            prev = lines.getOrNull(idx - 1)?.main?.text.orEmpty(),
-                            current = cur.main.text,
-                            next = lines.getOrNull(idx + 1)?.main?.text.orEmpty(),
-                            progress = frac,
-                            lineIndex = idx,
-                        )
-                    }
-                }
-            } else null,
+            liveLyric = rememberLiveHeroLyric(state, enabled = showSettingsHero),
             collapseProgress = activeCollapseProgress,
             showBackButton = selectedCategory != null && onOpenDrawer == null,
             onParentBreadcrumbClick = if (selectedCategory != null) ({ onSelectCategory(null) }) else null,

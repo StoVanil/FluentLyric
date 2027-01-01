@@ -179,6 +179,79 @@ fun meiloXContainerSyncedRect(
 }
 
 /**
+ * Two-stage collision-free arc for the single flying MiniPlayer title/artist block:
+ * - While beside the expanding cover (`titleTop < coverBottom`), `titleLeft >= cover.right + horizontalGapPx`
+ *   and `belowMask == 0f` so text mathematically never overlaps the cover.
+ * - Once `titleTop` clears below the cover bottom edge, it glides smoothly left to `endTitle.left`
+ *   and scales up cleanly to land at `endTitle` with `0.0px` diff.
+ */
+fun meiloXFlyingTitleArcRect(
+    startTitle: MorphRect,
+    endTitle: MorphRect,
+    flyingCover: MorphRect,
+    startContainerTop: Float,
+    endContainerTop: Float,
+    container: MorphRect,
+    horizontalGapPx: Float,
+    verticalGapPx: Float,
+    bottomPadPx: Float,
+    progress: Float,
+    targetBesideCover: Boolean = false,
+): MorphRect {
+    val p = progress.coerceIn(0f, 1f)
+    if (targetBesideCover) {
+        return meiloXContainerSyncedRect(
+            startRect = startTitle,
+            endRect = endTitle,
+            startContainerTop = startContainerTop,
+            endContainerTop = endContainerTop,
+            currentContainerTop = container.top,
+            progress = p,
+        )
+    }
+    if (p <= 0f) {
+        return startTitle.copy(cornerDp = 0f)
+    }
+    if (p >= 1f) {
+        return endTitle.copy(top = container.top + (endTitle.top - endContainerTop), cornerDp = 0f)
+    }
+
+    val yEase = 1f - (1f - p) * (1f - p)
+    val startLocalTop = startTitle.top - startContainerTop
+    val endLocalTop = endTitle.top - endContainerTop
+    val currentHeight = startTitle.height + (endTitle.height - startTitle.height) * p
+    val rawTop = container.top + startLocalTop + (endLocalTop - startLocalTop) * yEase
+    val minTop = container.top + 8f
+    val maxSafeTop = (container.top + container.height - currentHeight - bottomPadPx).coerceAtLeast(minTop)
+    val clampedTop = rawTop.coerceIn(minTop, maxSafeTop)
+    val endPin = ((p - 0.85f) / 0.15f).coerceIn(0f, 1f)
+    val titleTop = clampedTop + (rawTop - clampedTop) * endPin
+
+    val coverBottom = flyingCover.top + flyingCover.height
+    val clearRaw = ((titleTop - (coverBottom + verticalGapPx * 0.25f)) / (currentHeight * 0.55f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val belowMask = clearRaw * clearRaw * (3f - 2f * clearRaw)
+
+    val besideLeft = maxOf(startTitle.left, flyingCover.left + flyingCover.width + horizontalGapPx)
+    val xT = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+    val xEase = xT * xT * (3f - 2f * xT)
+    val targetLeft = startTitle.left + (endTitle.left - startTitle.left) * xEase
+    val titleLeft = besideLeft * (1f - belowMask) + targetLeft * belowMask
+
+    val besideRight = (startTitle.left + startTitle.width).coerceAtMost(container.left + container.width - horizontalGapPx)
+    val besideW = (besideRight - besideLeft).coerceAtLeast(48f)
+    val targetW = besideW + (endTitle.width - besideW) * xEase
+    val titleWidth = (besideW * (1f - belowMask) + targetW * belowMask).coerceAtLeast(48f)
+
+    return MorphRect(
+        left = titleLeft,
+        top = titleTop,
+        width = titleWidth,
+        height = currentHeight,
+        cornerDp = 0f,
+    )
+}
+
+/**
  * Hybrid container-transform spring:
  * - In `FLUENT_2`, `CURVE_DEMO_POWER`, and `MEILOX_APPLE`: MeiloX native no-bounce (`1.0 / 300f`).
  * - In `CURVE_DEMO_SPRING`: relaxed damping (`0.78 / 300f`) so brisk spring rebound stays perceptible.

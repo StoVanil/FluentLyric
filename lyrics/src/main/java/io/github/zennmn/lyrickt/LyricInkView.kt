@@ -37,6 +37,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import kotlin.math.sin
 
 /**
  * Resolves the effective Android Typeface weight (100..1000) from a base style weight
@@ -312,8 +313,13 @@ internal class LyricInkView(
 
     fun setWordAnimationOptions(sweepEnabled: Boolean, floatEnabled: Boolean) {
         if (wordSweepEnabled == sweepEnabled && wordFloatEnabled == floatEnabled) return
+        val needsRebuild = (wordFloatEnabled != floatEnabled) || (floatEnabled && wordSweepEnabled != sweepEnabled)
         wordSweepEnabled = sweepEnabled
         wordFloatEnabled = floatEnabled
+        if (needsRebuild) {
+            builtWidth = -1
+            requestLayout()
+        }
         invalidate()
     }
     private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
@@ -1743,11 +1749,11 @@ internal class LyricInkView(
     ) {
         val layout = block.layout
         val text = layout.text.toString()
-        val divide = floating && (emphasis != null ||
-            (token.pronunciation.isNotBlank() && AmllWordMotion.isAmllCjk(token.text)))
+        val divide = floating && (emphasis != null || AmllWordMotion.isAmllCjk(token.text))
         val individual = divide || LyricTextAutospace.GAP_CHAR in text
         val iterator = if (individual) BreakIterator.getCharacterInstance().apply { setText(text) } else null
         var index = 0
+        val createdGlyphs = ArrayList<Glyph>()
         for (row in 0 until layout.lineCount) {
             val band = Band(layout.getLineTop(row).toFloat(), layout.getLineBottom(row).toFloat(),
                 layout.getLineBaseline(row).toFloat())
@@ -1779,7 +1785,11 @@ internal class LyricInkView(
                 }
                 glyphPath.computeBounds(glyphBounds, true)
                 val animated = token.isTimed && floating
-                val shadowRadius = (emphasis?.timing?.blur ?: 0f) * .3f * block.paint.textSize
+                val shadowRadius = when {
+                    emphasis != null -> emphasis.timing.blur * .3f * block.paint.textSize
+                    animated && wordSweepEnabled -> 0.18f * block.paint.textSize
+                    else -> 0f
+                }
                 val ink = glyphInk.get(
                     text, at, end, rtl, block.paint, glyphBounds.left, glyphBounds.width(),
                     band.top, band.bottom, band.baseline, shadowRadius,
@@ -1788,6 +1798,7 @@ internal class LyricInkView(
                     emphasis, groupIndex + index, animated,
                     token.begin.toDouble(), (token.end - token.begin).toDouble(), ink)
                 band.glyphs += glyph
+                createdGlyphs += glyph
                 index++
                 at = end
             }
@@ -1797,12 +1808,28 @@ internal class LyricInkView(
                 band.inkBounds = InkBounds(left, (right - left).coerceAtLeast(1f))
             }
         }
+        // Distribute multi-character CJK or multi-word English tokens sequentially across [begin, end]
+        // so each character/word floats and lights up discretely instead of moving as a single block.
+        if (token.isTimed && floating && emphasis == null && token.pronunciation.isBlank() && createdGlyphs.size > 1) {
+            val totalSpan = (token.end - token.begin).coerceAtLeast(1L).toDouble()
+            val totalW = createdGlyphs.sumOf { it.width.coerceAtLeast(0f).toDouble() }
+            var cursor = 0.0
+            for (g in createdGlyphs) {
+                val weight = if (totalW > 0.0) g.width.coerceAtLeast(0f).toDouble() / totalW else 1.0 / createdGlyphs.size
+                val sliceDur = (totalSpan * weight).coerceAtLeast(1.0)
+                g.liftStart = token.begin + cursor
+                g.liftDuration = sliceDur
+                cursor += sliceDur
+            }
+        }
     }
 
     private fun textRunEnd(layout: StaticLayout, text: String, start: Int, limit: Int, rtl: Boolean): Int {
         var end = start + Character.charCount(text.codePointAt(start))
         while (end < limit && text[end] != LyricTextAutospace.GAP_CHAR && layout.isRtlCharAt(end) == rtl) {
-            end += Character.charCount(text.codePointAt(end))
+            val cp = text.codePointAt(end)
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)) break
+            end += Character.charCount(cp)
         }
         return end
     }
@@ -2205,9 +2232,11 @@ internal class LyricInkView(
         val darkRgb = if (block.pronunciation) blendColors.annotationRgb else blendColors.inactiveRgb
         val scaledBrightAlpha = (palette.bright * blendColors.activeAlphaScale).roundToInt().coerceIn(0, 255)
         val scaledDarkAlpha = (palette.dark * blendColors.inactiveAlphaScale).roundToInt().coerceIn(0, 255)
-        val effectiveSample = if (wordSweepEnabled) sample else null
-        val sweepFallbackBright = if (!wordSweepEnabled && active) scaledBrightAlpha else scaledDarkAlpha
-        val textureAlpha = if (wordSweepEnabled) {
+        val useDiscreteUnitLightUp = wordFloatEnabled && animated
+        val useLinearSweepMask = wordSweepEnabled && !useDiscreteUnitLightUp
+        val effectiveSample = if (useLinearSweepMask) sample else null
+        val fallbackAlpha = if (active) scaledBrightAlpha else scaledDarkAlpha
+        val textureAlpha = if (useLinearSweepMask) {
             applyInkMask(
                 texturePaint, band, band.sweep, effectiveSample,
                 scaledBrightAlpha, scaledDarkAlpha, brightRgb, darkRgb, left, right,
@@ -2215,13 +2244,15 @@ internal class LyricInkView(
         } else {
             texturePaint.shader = null
             texturePaint.color = argbWithAlpha(if (active) brightRgb else darkRgb, 255)
-            sweepFallbackBright
+            fallbackAlpha
         }
-        val gradient = texturePaint.shader
+        val gradient = if (useLinearSweepMask) texturePaint.shader else null
         // The resting copy in AMLL has no shadow. Giving the glow its resting
         // alpha would keep a visible halo right up to the end of the fade.
         val glowAlpha = when {
-            !animated || !wordSweepEnabled || band.glyphs.first().emphasis == null || palette.maskBright == 0 -> 0
+            !animated || !wordSweepEnabled || palette.maskBright == 0 -> 0
+            !useLinearSweepMask -> palette.maskBright
+            band.glyphs.first().emphasis == null -> 0
             palette.dim == 0 -> {
                 glowPaint.color = argbWithAlpha(blendColors.glowRgb, 255)
                 glowPaint.shader = if (gradient != null && blendColors.glowRgb == brightRgb && brightRgb == darkRgb) gradient else null
@@ -2259,9 +2290,9 @@ internal class LyricInkView(
                 }
                 AmllWordMotion.emphasis(emphasisTime, emphasis.timing, glyph.index, emphasis.count, block.backing)
             } else null
+            val sampleTime = if (retirement == null) ordinaryTime else minOf(ordinaryTime, glyph.liftEnd) - returningFor
             val lift = if (emphasis == null && animationEnabled) {
                 // Only the animation named float-word is reversed by the AMLL line on disable.
-                val sampleTime = if (retirement == null) ordinaryTime else minOf(ordinaryTime, glyph.liftEnd) - returningFor
                 if (sampleTime > glyph.liftStart) {
                     if (retirement != null) hasRetiringMotion = true
                     if (sampleTime <= glyph.liftEnd + 80.0) hasActiveFloatMotion = true
@@ -2277,24 +2308,76 @@ internal class LyricInkView(
             val wordFloatBoost = if (block.backing) 1.25f else 1.65f
             val shiftY = if (emphasisFrame == null) em * lift * wordFloatBoost else
                 pivotY * (1f - scale) + em * (emphasisFrame.floatYEm * 1.25f + emphasisFrame.translateYEm * scale)
-            if (emphasisFrame != null && glowAlpha != 0) {
-                glyph.ink.drawHalo(canvas, glowPaint, glowAlpha, emphasisFrame.glowAlpha,
-                    em * emphasisFrame.glowRadiusEm, scale, shiftX, shiftY, retainTexture = keepGlyphTextures)
-            } else glyph.ink.releaseHalo()
-            // ALPHA_8 glyphs use the shader directly. A color glyph needs a mask over
-            // its existing colors only while the feather passes through its band.
-            val colorLayer = if (gradient != null && glyph.ink.colorGlyph) {
+            if (useDiscreteUnitLightUp) {
+                val riseMs = glyph.liftDuration.coerceIn(110.0, 260.0)
+                val rawP = if (glyph.animated) {
+                    ((sampleTime - glyph.liftStart) / riseMs).toFloat().coerceIn(0f, 1f)
+                } else if (active) {
+                    1f
+                } else {
+                    0f
+                }
+                val unitEase = rawP * rawP * (3f - 2f * rawP)
+                if (glyph.animated && sampleTime >= glyph.liftStart && sampleTime <= glyph.liftStart + riseMs + 120.0) {
+                    hasActiveFloatMotion = true
+                }
+                if (retirement != null && sampleTime > glyph.liftStart - 80.0) {
+                    hasRetiringMotion = true
+                }
+                if (emphasisFrame != null && glowAlpha != 0) {
+                    glyph.ink.drawHalo(canvas, glowPaint, glowAlpha, emphasisFrame.glowAlpha,
+                        em * emphasisFrame.glowRadiusEm, scale, shiftX, shiftY, retainTexture = keepGlyphTextures)
+                } else if (wordSweepEnabled && glowAlpha != 0) {
+                    val glowPulse = sin(unitEase * Math.PI).toFloat().coerceIn(0f, 1f)
+                    val glowStrength = (glowPulse * 0.85f + unitEase * 0.25f).coerceIn(0f, 1f)
+                    if (glowStrength > 0.02f) {
+                        glowPaint.shader = null
+                        glowPaint.color = argbWithAlpha(blendColors.glowRgb, 255)
+                        glyph.ink.drawHalo(
+                            canvas,
+                            glowPaint,
+                            glowAlpha,
+                            glowStrength * 0.72f,
+                            em * (0.14f + 0.06f * glowPulse),
+                            scale,
+                            shiftX,
+                            shiftY,
+                            retainTexture = keepGlyphTextures,
+                        )
+                    } else {
+                        glyph.ink.releaseHalo()
+                    }
+                } else {
+                    glyph.ink.releaseHalo()
+                }
+                val glyphRgb = blendRgb(darkRgb, brightRgb, unitEase)
+                val glyphAlpha = (scaledDarkAlpha + (scaledBrightAlpha - scaledDarkAlpha) * unitEase)
+                    .roundToInt()
+                    .coerceIn(0, 255)
                 texturePaint.shader = null
-                canvas.saveLayer(left, top, right, bottom, null)
-            } else -1
-            glyph.ink.drawBody(canvas, texturePaint, textureAlpha, scale, shiftX, shiftY,
-                warmHalo = warmHalo, retainTexture = keepGlyphTextures)
-            if (colorLayer != -1) {
-                mask.shader = gradient
-                canvas.drawRect(left, top, right, bottom, mask)
-                mask.shader = null
-                canvas.restoreToCount(colorLayer)
-                texturePaint.shader = gradient
+                texturePaint.color = argbWithAlpha(glyphRgb, 255)
+                glyph.ink.drawBody(canvas, texturePaint, glyphAlpha, scale, shiftX, shiftY,
+                    warmHalo = warmHalo, retainTexture = keepGlyphTextures)
+            } else {
+                if (emphasisFrame != null && glowAlpha != 0) {
+                    glyph.ink.drawHalo(canvas, glowPaint, glowAlpha, emphasisFrame.glowAlpha,
+                        em * emphasisFrame.glowRadiusEm, scale, shiftX, shiftY, retainTexture = keepGlyphTextures)
+                } else glyph.ink.releaseHalo()
+                // ALPHA_8 glyphs use the shader directly. A color glyph needs a mask over
+                // its existing colors only while the feather passes through its band.
+                val colorLayer = if (gradient != null && glyph.ink.colorGlyph) {
+                    texturePaint.shader = null
+                    canvas.saveLayer(left, top, right, bottom, null)
+                } else -1
+                glyph.ink.drawBody(canvas, texturePaint, textureAlpha, scale, shiftX, shiftY,
+                    warmHalo = warmHalo, retainTexture = keepGlyphTextures)
+                if (colorLayer != -1) {
+                    mask.shader = gradient
+                    canvas.drawRect(left, top, right, bottom, mask)
+                    mask.shader = null
+                    canvas.restoreToCount(colorLayer)
+                    texturePaint.shader = gradient
+                }
             }
         }
         texturePaint.shader = null
@@ -2432,4 +2515,15 @@ internal fun List<LyricToken>.asText() = buildString {
 }
 
 private fun isSpace(char: Char) = Character.isWhitespace(char) || Character.isSpaceChar(char)
+private fun blendRgb(fromRgb: Int, toRgb: Int, t: Float): Int {
+    val f = t.coerceIn(0f, 1f)
+    if (f <= 0f) return fromRgb
+    if (f >= 1f) return toRgb
+    val r = ((fromRgb shr 16) and 0xFF) + (((toRgb shr 16) and 0xFF) - ((fromRgb shr 16) and 0xFF)) * f
+    val g = ((fromRgb shr 8) and 0xFF) + (((toRgb shr 8) and 0xFF) - ((fromRgb shr 8) and 0xFF)) * f
+    val b = (fromRgb and 0xFF) + ((toRgb and 0xFF) - (fromRgb and 0xFF)) * f
+    return ((r.roundToInt().coerceIn(0, 255)) shl 16) or
+        ((g.roundToInt().coerceIn(0, 255)) shl 8) or
+        (b.roundToInt().coerceIn(0, 255))
+}
 private val wordAndSpace = Regex("[\\s\\p{Z}]+|[^\\s\\p{Z}]+")
